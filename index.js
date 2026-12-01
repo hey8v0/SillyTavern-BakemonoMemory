@@ -10,6 +10,7 @@ import { createSendTrim } from './src/features/send-trim.js';
 // Read as a namespace: helpers that older SillyTavern versions do not export must not stop the plugin from loading.
 import * as hostScript from '../../../../script.js';
 import { factsRecallHints } from './src/facts/recall.js';
+import { deriveSceneFrame } from './src/facts/scene-frame.js';
 import {createSummarySourceService} from './src/features/summary-source-service.js';
 import { createStoryToolsUi } from './src/features/story-tools-ui.js';
 import { createAutomationBehaviorConfig, createSharedInlineGenerationConfig, createSharedVectorConfig, isStateConfigNewerThanActive, markActiveConfigApplied, mergeAutomationBehaviorConfig, mergeSharedInlineGenerationConfig, mergeSharedVectorConfig, readActiveConfig, sharedConfigVersion, shouldBootstrapSharedConfig, shouldSyncActiveConfig } from './src/core/config-sync.js';
@@ -33,7 +34,7 @@ import { formatSourceRange, getBlockSortKey, getFiniteMessageIds, getSourceEnd, 
 import { defaultGenerationTargets, findTargetContinuityGaps, getSortedTargetBlocks, parseLooseNumberRange, partitionGenerationTargets, selectGenerationTargets, targetSelectionModes } from './src/summary/target-selection.js';
 import { cosineSimilarity, createLocalEmbedding } from './src/vector/math.js';
 import { computeHybridRerankScore, selectHybridCandidates } from './src/vector/hybrid-retrieval.js';
-import { extractCustomModelIds, extractEmbeddingModelCandidates, formatApiFailure, getCustomChatCompletionsUrl, getCustomEmbeddingsUrl, getCustomModelsUrl, normalizeCustomApiBaseUrl } from './src/vector/provider-config.js';
+import { extractCustomModelIds, extractEmbeddingModelCandidates, extractRerankModelCandidates, formatApiFailure, getCustomChatCompletionsUrl, getCustomEmbeddingsUrl, getCustomModelsUrl, getCustomRerankUrl, normalizeCustomApiBaseUrl } from './src/vector/provider-config.js';
 import { extractChatCompletionText, parseVectorQueryRewritePayload } from './src/vector/query-parser.js';
 import { compactEmbedding, getClippedVectorText, slimVectorMemoryForSave } from './src/vector/storage.js';
 import { createPromptInspector } from './src/features/prompt-inspector.js';
@@ -405,7 +406,7 @@ function saveGlobalSettings() {
 
 function setBusy(value) {
     isBusy = value;
-    $('#bakemono-memory-generate-stage, #bakemono-memory-generate-epic, #bakemono-memory-backfill, [data-bakemono-action="generate-stage"], [data-bakemono-action="generate-stage-batch"], [data-bakemono-action="generate-epic"], [data-bakemono-action="generate-epic-batch"], [data-bakemono-action="backfill"], [data-bakemono-action="batch-summary"], [data-bakemono-action="commit-missing-all"], [data-bakemono-action="remove-missing-all"], [data-bakemono-action="process-latest-turn"], [data-bakemono-action="process-latest-table"], [data-bakemono-action="vector-index"], [data-bakemono-action="vector-test"], [data-bakemono-action="vector-fetch-models"], [data-bakemono-action="vector-fetch-query-models"], [data-bakemono-draft-action], [data-bakemono-task-action], [data-bakemono-auto-tx-action], [data-bakemono-table-draft-action]').prop('disabled', value);
+    $('#bakemono-memory-generate-stage, #bakemono-memory-generate-epic, #bakemono-memory-backfill, [data-bakemono-action="generate-stage"], [data-bakemono-action="generate-stage-batch"], [data-bakemono-action="generate-epic"], [data-bakemono-action="generate-epic-batch"], [data-bakemono-action="backfill"], [data-bakemono-action="batch-summary"], [data-bakemono-action="commit-missing-all"], [data-bakemono-action="remove-missing-all"], [data-bakemono-action="process-latest-turn"], [data-bakemono-action="process-latest-table"], [data-bakemono-action="vector-index"], [data-bakemono-action="vector-test"], [data-bakemono-action="vector-fetch-models"], [data-bakemono-action="vector-fetch-query-models"], [data-bakemono-action="vector-fetch-rerank-models"], [data-bakemono-action="vector-test-rerank"], [data-bakemono-draft-action], [data-bakemono-task-action], [data-bakemono-auto-tx-action], [data-bakemono-table-draft-action]').prop('disabled', value);
     if (!value && foregroundResumeWhenIdle) {
         foregroundResumeWhenIdle = false;
         scheduleForegroundRuntimeResume('生成流程结束');
@@ -1076,6 +1077,15 @@ const vectorMemoryService = createVectorMemoryService({
     getSkippedFloorIds: () => sendTrim.skippedIds(),
     // 剧情事实: the cards the recent conversation names lend every name they go by to the recall keywords.
     getFactsHints: (state, text, options) => factsRecallHints(factsController.facts(state), text, options),
+    getSceneEntities: state => {
+        const frame = deriveSceneFrame({
+            chat,
+            facts: factsController.facts(state),
+            userName: String(getContext()?.name1 || '').trim(),
+            lookbackFloors: 6,
+        });
+        return [...(frame.presentNames || []), ...(frame.location ? [frame.location] : [])];
+    },
     getStageMemoryBlocks: (...args) => getStageMemoryBlocks(...args),
     vectorSidecar: createVectorSidecar({ getHeaders: () => tavernHost.getRequestHeaders(), getChatKey: () => getSummaryRecoveryChatIdentity(), getHash,
         warn: (...args) => console.warn(...args) }),
@@ -1114,6 +1124,7 @@ const vectorMemoryService = createVectorMemoryService({
     compactEmbedding,
     createLocalEmbedding,
     getCustomEmbeddingsUrl,
+    getCustomRerankUrl,
     readVectorMemoryFieldsFromUi,
     syncInjection: (...args) => syncInjection(...args),
     renderWorkbenchScope,
@@ -1183,6 +1194,7 @@ const {
     renderVectorMemoryPanel,
     renderVectorModelOptions,
     renderVectorQueryModelOptions,
+    renderVectorRerankModelOptions,
 } = vectorWorkbenchUi;
 
 const vectorActionsController = createVectorActionsController({
@@ -1193,7 +1205,9 @@ const vectorActionsController = createVectorActionsController({
     markVectorFormRendered,
     assertVectorFormCurrent,
     fetchCustomEmbedding: (...args) => vectorMemoryService.fetchCustomEmbedding(...args),
+    fetchCustomRerank: (...args) => vectorMemoryService.fetchCustomRerank(...args),
     extractEmbeddingModelCandidates,
+    extractRerankModelCandidates,
     formatApiFailure,
     query: $,
     getState: ensureState,
@@ -1204,6 +1218,7 @@ const vectorActionsController = createVectorActionsController({
     extractCustomModelIds,
     renderVectorModelOptions,
     renderVectorQueryModelOptions,
+    renderVectorRerankModelOptions,
     toastr,
     getVectorSourceSignature,
     markVectorIndexDirty,
@@ -1223,7 +1238,9 @@ const {
     clearVectorMemoryIndex,
     fetchVectorEmbeddingModels,
     fetchVectorQueryModels,
+    fetchVectorRerankModels,
     testEmbeddingConnection,
+    testRerankConnection,
     testVectorMemoryRetrieval,
 } = vectorActionsController;
 
@@ -1282,6 +1299,7 @@ const injectionService = createInjectionService({
     renderVectorMemorySection,
     isRecallReady: (...args) => vectorMemoryService.isRecallReady(...args),
     getSkippedFloorIds: state => sendTrim.skippedIds(state),
+    getUserName: () => String(getContext()?.name1 || '').trim(),
     renderFactsSection: (state, recentParts) => {
         const enriched = recentParts && typeof recentParts === 'object'
             ? {
@@ -2019,6 +2037,7 @@ function summaryMaterialChars() {
 const factsController = createFactsController({
     getState: ensureState,
     getContextTokens: hostContextTokens,
+    getUserName: () => String(getContext()?.name1 || '').trim(),
     getChat: () => chat,
     isChatReady,
     summaryStatus: (state, item) => getSummaryStatus(state, item),
@@ -2190,6 +2209,8 @@ const workbenchActionController = createWorkbenchActionController({
     persistVectorMemoryFieldsFromUi,
     fetchVectorEmbeddingModels,
     fetchVectorQueryModels,
+    fetchVectorRerankModels,
+    testRerankConnection,
     clearVectorMemoryIndex,
     runVisibleOperation,
 });

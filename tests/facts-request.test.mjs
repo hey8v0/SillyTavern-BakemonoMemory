@@ -29,7 +29,7 @@ test('the prompt asks for changed fields only, with a limit per field, and shows
     assert.match(factsSystemPrompt, /只写变了的字段/, 'the system prompt says it too, for prompts the user customised');
     assert.match(describeFactFields(), /处境（60 字内）=当前位置/);
     assert.match(describeFactFields(), /当前关系（40 字内）=/);
-    assert.deepEqual(Object.keys(factFieldLimits.person), ['处境', '目标', '持有', '性格', '外貌', '备注']);
+    assert.deepEqual(Object.keys(factFieldLimits.person), ['处境', '目标', '认知', '持有', '偏好', '性格', '外貌', '备注']);
 });
 
 test('add appends to a field without copying it; fields still replace; undo takes both back', () => {

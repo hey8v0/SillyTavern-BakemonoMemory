@@ -3,6 +3,7 @@ import { parseFactCards } from '../facts/parser.js';
 import { summarizeFactsChanges } from '../facts/diff.js';
 import { buildLegacyImport, importCards } from '../facts/migration.js';
 import { buildDeepFactsPrompt, buildFactsPrompt, effectiveFactsPrompt } from '../facts/prompt.js';
+import { selectEvidenceSnippets } from '../facts/evidence.js';
 import { storyTimeContext as defaultStoryTimeContext } from '../memory/story-state.js';
 import { getHash } from '../shared/text.js';
 
@@ -34,6 +35,7 @@ export function createFactsController({
     getLegacy = () => ({ projection: null, information: [], tables: [] }),
     // The model's context size in tokens (0 when it cannot be read), for the automatic injection budget.
     getContextTokens = () => 0,
+    getUserName = () => '',
     setTimer = (fn, ms) => setTimeout(fn, ms),
     clearTimer = id => clearTimeout(id),
     now = () => new Date().toISOString(),
@@ -268,8 +270,10 @@ export function createFactsController({
             : '';
         const material = note + taken.filter(entry => entry.plain)
             .map(entry => `第 ${range(entry)} 楼${entry.revised ? '（改过）' : entry.backfill ? '（补写）' : ''}：${entry.plain}`).join('\n\n');
+        const chatList = getChat() || [];
+        const userName = String(getUserName() || [...chatList].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
         const { prompt, systemPrompt, cardIds } = buildFactsPrompt(current, material, {
-            template: effectiveFactsPrompt(state.generationPrompts?.facts), timeContext: storyTimeContext(state), directory: true });
+            template: effectiveFactsPrompt(state.generationPrompts?.facts), timeContext: storyTimeContext(state), directory: true, userName });
         const sources = taken.map(entry => ({ hash: entry.item.hash, revision: entry.revision, floorEnd: entry.floorEnd }));
         const remaining = Math.max(0, pendingTotal - taken.length);
         return enqueueSummaryTask({
@@ -376,19 +380,24 @@ export function createFactsController({
         const deepStages = stages.map(stage => stage.hash);
         const signature = `deep:${JSON.stringify(deepStages.map(hash => [hash, revisionOf(stages.find(item => item.hash === hash) || {})]))}`;
         const horizon = current.lastIntegratedFloor >= 0 ? current.lastIntegratedFloor : null;
-        const { prompt, systemPrompt, cardIds } = buildDeepFactsPrompt(current, pieces.join('\n\n'), {
+        const chatList = getChat() || [];
+        const userName = String(getUserName() || [...chatList].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
+        const evidence = selectEvidenceSnippets(current, chatList, { excludeTags: state.scanRules?.excludeTags });
+        const { prompt, systemPrompt, cardIds, evidenceFloors } = buildDeepFactsPrompt(current, pieces.join('\n\n'), {
             currentFloor: current.lastIntegratedFloor,
             timeContext: storyTimeContext(state),
+            evidence,
+            userName,
         });
         const task = enqueueSummaryTask({
             kind: blockTypes.FACTS,
-            label: `深度整理 · 全局对账（${activeCards.length} 张卡片）`,
+            label: `深度整理 · 全局对账（${activeCards.length} 张卡片${evidenceFloors.length ? ` · 原文核查 ${evidenceFloors.length} 处` : ''}）`,
             prompt, systemPrompt,
             sourceHashes: [],
             sourceStageHashes: deepStages,
-            sourceMessageIds: [...new Set(contextStages.flatMap(floorsOf))].sort((a, b) => a - b),
+            sourceMessageIds: [...new Set([...contextStages.flatMap(floorsOf), ...evidenceFloors])].sort((a, b) => a - b),
             trigger: trigger === 'deep_manual' ? 'facts_deep_manual' : 'facts_deep',
-            metadata: { factsDeep: true, factsDeepStages: deepStages, factsFloorFrom: horizon, factsFloorTo: horizon, factsCardIds: cardIds, factsBatch: signature, promptChars: prompt.length + String(systemPrompt || '').length },
+            metadata: { factsDeep: true, factsDeepStages: deepStages, ...(evidenceFloors.length ? { factsEvidenceFloors: evidenceFloors } : {}), factsFloorFrom: horizon, factsFloorTo: horizon, factsCardIds: cardIds, factsBatch: signature, promptChars: prompt.length + String(systemPrompt || '').length },
             silent: trigger !== 'deep_manual',
         });
         if (task && getState() === state) saveState();
@@ -616,10 +625,10 @@ export function createFactsController({
         const finished = (state.taskQueue || []).filter(task => task.kind === blockTypes.FACTS && ['done', 'failed'].includes(task.status));
         const task = finished.reduce((latest, item) => !latest || (Date.parse(item.updatedAt) || 0) >= (Date.parse(latest.updatedAt) || 0) ? item : latest, null);
         if (!task) return null;
-        const { usage, promptChars, replyChars, factsFloorFrom, factsFloorTo, factsDeep } = task.metadata || {};
+        const { usage, promptChars, replyChars, factsFloorFrom, factsFloorTo, factsDeep, factsEvidenceFloors } = task.metadata || {};
         if (!usage && !Number(promptChars)) return null;
         return { status: task.status, floorFrom: factsFloorFrom ?? null, floorTo: factsFloorTo ?? null, input: usage?.input ?? (Number(promptChars) || 0), output: usage?.output ?? (Number(replyChars) || 0),
-            reasoning: usage?.reasoning || 0, estimated: !usage, ...(factsDeep ? { deep: true } : {}) };
+            reasoning: usage?.reasoning || 0, estimated: !usage, ...(factsDeep ? { deep: true, ...(Array.isArray(factsEvidenceFloors) && factsEvidenceFloors.length ? { evidenceFloors: factsEvidenceFloors } : {}) } : {}) };
     }
 
     function openConflicts(state = getState()) {

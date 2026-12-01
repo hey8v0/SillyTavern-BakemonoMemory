@@ -95,10 +95,10 @@ function chapterOf(events, floor) {
 // safety cap is left out whole (a full text first falls back to the floor's summary). A saved chapter (阶段或多次总结) is
 // long, so it comes only when it matches well, with a count of its own. `events`: the saved chapters not injected every
 // round; a floor that matches well, or that the line names, brings its chapter once.
-export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, events = [] } = {}) {
+export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, events = [], causalLinks = [], causalPool = null } = {}) {
     const { maxSummary, maxFull, threshold, cap, maxEvents } = recallLimits(config);
     const hits = [], decisions = [], seen = new Set();
-    let summaries = 0, fulls = 0, chapters = 0, used = heading.length;
+    let summaries = 0, fulls = 0, chapters = 0, causalExpanded = 0, used = heading.length;
     for (const group of groups) {
         const decision = { ...group, recallTier: 'dropped', decisionReason: '' };
         decisions.push(decision);
@@ -153,6 +153,60 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         decision.recallTier = hit.recallTier; decision.decisionReason = hit.decisionReason; decision.truncated = false;
         hits.push(hit);
         if (hit.recallTier === 'full') fulls++; else if (hit.recallTier === 'event') chapters++; else summaries++;
+    }
+    // 2-hop causal expansion: when a recalled floor touches an event/effect floor of a card with causal origin floors,
+    // pull in the causal origin floor's summary (or body when no summary exists and full slots allow) within safety cap.
+    if (Array.isArray(causalLinks) && causalLinks.length && causalPool instanceof Map && (maxSummary > 0 || maxFull > 0)) {
+        const hitFloors = new Set(hits.filter(h => !h.memoryHash && !h.isSavedSummary && Number.isInteger(Number(h.messageId))).map(h => Number(h.messageId)));
+        for (const hitFloor of [...hitFloors]) {
+            if (causalExpanded >= 2) break;
+            for (const link of causalLinks) {
+                if (causalExpanded >= 2) break;
+                if (!Array.isArray(link?.triggerFloors) || !link.triggerFloors.includes(hitFloor)) continue;
+                for (const originFloor of link.originFloors || []) {
+                    if (causalExpanded >= 2) break;
+                    const floorNo = Number(originFloor);
+                    if (!Number.isInteger(floorNo) || hitFloors.has(floorNo)) continue;
+                    const candidate = causalPool.get(floorNo);
+                    if (!candidate || !isCurrent(candidate)) continue;
+                    const canSummary = !!candidate.summaryText && (summaries < maxSummary || (maxSummary > 0 && causalExpanded < 1));
+                    const canFull = !canSummary && !!candidate.bodyText && fulls < maxFull;
+                    if (!canSummary && !canFull) continue;
+                    const tier = canSummary ? 'summary' : 'full';
+                    const text = tier === 'full' ? candidate.bodyText : candidate.summaryText;
+                    const identity = `text:${normalText(text)}`;
+                    if (!text || seen.has(identity)) continue;
+                    const baseScore = Number((candidate.rerankScore ?? candidate.score ?? 0.5).toFixed(4));
+                    const item = {
+                        ...candidate,
+                        text,
+                        kind: tier === 'full' ? 'message' : 'summary',
+                        recallTier: tier,
+                        title: tier === 'full' ? candidate.bodyTitle : candidate.summaryTitle,
+                        truncated: false,
+                        score: baseScore,
+                        rerankScore: baseScore,
+                        similarity: Number(Number(candidate.embeddingScore ?? candidate.similarity ?? 0).toFixed(4)),
+                        preview: text.slice(0, 220),
+                        decisionReason: `因果扩展：「${link.name}」起因（由第 ${hitFloor} 楼追溯）`,
+                    };
+                    const cost = (hits.length ? 2 : 0) + recallHitHeader(item).length + text.length;
+                    if (used + cost > cap) {
+                        decisions.push({ ...item, recallTier: 'dropped', decisionReason: `放不下：超过保险上限 ${cap} 字` });
+                        continue;
+                    }
+                    seen.add(identity);
+                    hitFloors.add(floorNo);
+                    used += cost;
+                    causalExpanded++;
+                    if (tier === 'full') fulls++; else summaries++;
+                    hits.push(item);
+                    const existingDecision = decisions.find(d => d.sourceGroup === item.sourceGroup);
+                    if (existingDecision) Object.assign(existingDecision, item);
+                    else decisions.push({ ...item });
+                }
+            }
+        }
     }
     for (const hit of [...hits]) {
         if (chapters >= maxEvents) break;

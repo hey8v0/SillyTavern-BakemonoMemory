@@ -1,4 +1,4 @@
-import { budgetLimits, countCardsByKind, describeTransition, factFieldHints, factFields, factKindLabels, factKinds, storyOrder } from '../facts/model.js';
+import { budgetLimits, cardCausalFloors, countCardsByKind, describeTransition, factFieldHints, factFields, factKindLabels, factKinds, storyOrder } from '../facts/model.js';
 import { renderFactsChanges, summarizeFactsChanges } from '../facts/diff.js';
 import { renderOpenThreads } from '../facts/injection.js';
 import { sheetAction, sheetConfirm } from '../ui/action-sheet.js';
@@ -83,7 +83,9 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
     function renderLastRequest(state) {
         const last = controller.lastRequest?.(state);
         if (!last) return '';
-        const where = last.deep || last.floorTo == null ? '' : `（第 ${last.floorFrom === last.floorTo ? last.floorTo : `${last.floorFrom}–${last.floorTo}`} 楼）`;
+        const where = last.deep
+            ? (last.evidenceFloors?.length ? `（回翻第 ${last.evidenceFloors.join('、')} 楼原文）` : '')
+            : last.floorTo == null ? '' : `（第 ${last.floorFrom === last.floorTo ? last.floorTo : `${last.floorFrom}–${last.floorTo}`} 楼）`;
         const numbers = last.estimated
             ? `输入约 ${number(last.input)} 字${last.output ? ` · 输出约 ${number(last.output)} 字` : ''}（接口没有返回 token 用量）`
             : `输入 ${number(last.input)} · 输出 ${number(last.output)}${last.reasoning ? `（思考 ${number(last.reasoning)}）` : ''} token`;
@@ -110,7 +112,7 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
         const depthLabel = !Number.isInteger(plan.depth) ? '' : plan.depth >= 999 ? '聊天最前' : plan.depth === 0 ? '最后面' : `倒数第 ${plan.depth} 条前`;
         const counts = [...(depthLabel ? [depthLabel] : []), ...groups.map(([label, list]) => `${label} ${list.length}`), ...(plan.buffered ? [`隐藏动态 ${plan.buffered} 条`] : [])].join(' · ');
         return `<details class="rp-set-details" data-facts-injection><summary>这一轮注入<small>${esc(number(plan.used))} / ${esc(number(plan.budget))} 字 · ${esc(counts)}</small></summary>
-            <dl class="rp-facts">${depthLabel ? `<dt>注入位置</dt><dd>${esc(depthLabel)}（排在未整理的摘要和对话之前）</dd>` : ''}${groups.map(([label, list]) => `<dt>${esc(label)}</dt><dd>${esc(list.join('、'))}</dd>`).join('')}${plan.buffered ? `<dt>隐藏补漏</dt><dd>补入 ${plan.buffered} 条已隐藏但尚未归入卡片或阶段总结的摘要</dd>` : ''}</dl>
+            <dl class="rp-facts">${plan.sceneFrame ? `<dt>当前场景</dt><dd>${esc(plan.sceneFrame)}</dd>` : ''}${depthLabel ? `<dt>注入位置</dt><dd>${esc(depthLabel)}（排在未整理的摘要和对话之前）</dd>` : ''}${groups.map(([label, list]) => `<dt>${esc(label)}</dt><dd>${esc(list.join('、'))}</dd>`).join('')}${plan.buffered ? `<dt>隐藏补漏</dt><dd>补入 ${plan.buffered} 条已隐藏但尚未归入卡片或阶段总结的摘要</dd>` : ''}</dl>
             ${plan.over ? '<p class="rp-note">便签和主线已经超过预算，卡片都没放进去；调大注入量，或精简便签。</p>' : ''}</details>`;
     }
 
@@ -194,8 +196,10 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
         else if (current.merging === card.id) body = renderMergeForm(card, facts);
         else {
             const past = storyOrder(card.timeline).reverse().slice(0, 6);
+            const causes = cardCausalFloors(card);
             body = `${fields.length ? `<dl class="rp-facts">${fields.map(key => `<dt>${esc(key)}</dt><dd>${esc(card.fields[key])}${card.userFields.includes(key) ? '<span class="rp-tag is-hint">你改过</span>' : ''}</dd>`).join('')}</dl>` : '<p class="rp-note">还没有内容</p>'}
                 ${past.length ? `<ol class="rp-past">${past.map(item => `<li><span class="rp-mono">${item.floor != null ? esc(floorNo(item.floor)) : '—'}</span>${esc(describeTransition(item))}${item.floors?.length ? `<small class="rp-tag is-hint">依据第 ${esc(item.floors.join('、'))} 楼</small>` : ''}</li>`).join('')}</ol>` : ''}
+                ${causes.length ? `<p class="rp-note">因果关联楼层：第 ${esc(causes.join('、'))} 楼</p>` : ''}
                 ${card.floors?.length ? `<p class="rp-note">摘要里提到它的楼层：${esc(card.floors.slice(-10).join('、'))}${card.floors.length > 10 ? ` 等 ${card.floors.length} 处` : ''}</p>` : ''}
                 <p class="rp-note">${card.aliases.length ? `别名 ${esc(card.aliases.join('、'))} · ` : ''}${card.triggers?.length ? `触发词 ${esc(card.triggers.join('、'))} · ` : ''}${esc(triggerLabel[card.updatedBy] || '整理')}于 ${esc(when(card.updatedAt) || '未知')}${retired ? ' · 已结束，只在被点名时注入' : card.pinned ? ' · 固定注入' : ''}</p>
                 <div class="rp-entry-actions">${link('edit', '编辑')}<button type="button" class="rp-more" data-facts-action="more" aria-label="更多操作">⋯</button></div>`;

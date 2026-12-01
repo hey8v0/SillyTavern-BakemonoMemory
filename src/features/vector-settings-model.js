@@ -20,6 +20,7 @@ export function createVectorSettingsModel({
         'summary-max-chars': ['summaryMaxChars'], keywords: ['keywordTriggers'], 'exclude-tags': ['excludeTags'],
         'summary-tags': ['summaryTags'], 'query-mode': ['queryMode'], 'query-provider': ['queryRewriteProvider'],
         'query-prompt': ['queryRewritePrompt'], 'start-after-ai': ['startAfterAiMessages'], 'skip-context': ['skipIfAllInContext'],
+        'recall-gate': ['recallGateEnabled'],
         'context-window': ['contextWindowMessages'], 'rerank-mode': ['rerankMode'], provider: ['embeddingProvider'],
         'max-dimensions': ['embeddingMaxDimensions'],
     };
@@ -101,8 +102,15 @@ export function createVectorSettingsModel({
             },
             startAfterAiMessages: Math.max(0, Number(query('#bakemono-memory-vector-start-after-ai').val() ?? defaultVectorMemory.startAfterAiMessages)),
             skipIfAllInContext: query('#bakemono-memory-vector-skip-context').length ? query('#bakemono-memory-vector-skip-context').prop('checked') : state.vectorMemory?.skipIfAllInContext !== false,
+            recallGateEnabled: query('#bakemono-memory-vector-recall-gate').length ? query('#bakemono-memory-vector-recall-gate').prop('checked') : state.vectorMemory?.recallGateEnabled !== false,
             contextWindowMessages: Math.max(0, Number(query('#bakemono-memory-vector-context-window').val() ?? defaultVectorMemory.contextWindowMessages)),
             rerankMode: String(query('#bakemono-memory-vector-rerank-mode').val() ?? defaultVectorMemory.rerankMode),
+            rerankCustomApi: {
+                baseUrl: String(query('#bakemono-memory-vector-rerank-base-url').val() || '').trim(),
+                apiKey: String(query('#bakemono-memory-vector-rerank-api-key').val() || '').trim(),
+                model: String(query('#bakemono-memory-vector-rerank-model').val() || '').trim(),
+                models: Array.isArray(state.vectorMemory?.rerankCustomApi?.models) ? state.vectorMemory.rerankCustomApi.models : [],
+            },
             embeddingProvider: String(query('#bakemono-memory-vector-provider').val() ?? defaultVectorMemory.embeddingProvider),
             embeddingMaxDimensions: Math.max(0, Math.floor(Number(query('#bakemono-memory-vector-max-dimensions').val() ?? defaultVectorMemory.embeddingMaxDimensions) || 0)),
             customApi: {
@@ -127,7 +135,7 @@ export function createVectorSettingsModel({
                 }
             }
         }
-        for (const [path, prefix] of [['customApi', ''], ['queryCustomApi', 'query-']]) {
+        for (const [path, prefix] of [['customApi', ''], ['queryCustomApi', 'query-'], ['rerankCustomApi', 'rerank-']]) {
             for (const [key, suffix] of [['baseUrl', 'base-url'], ['apiKey', 'api-key'], ['model', 'model']]) {
                 const element = query('#bakemono-memory-vector-' + prefix + suffix);
                 if (!element.length || element.val() == null) next[path][key] = state.vectorMemory?.[path]?.[key] ?? defaultVectorMemory[path]?.[key] ?? '';

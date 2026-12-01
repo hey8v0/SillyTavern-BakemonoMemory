@@ -1,4 +1,5 @@
 import { latestUserLines, splitRecallQueries } from '../vector/query-split.js';
+import { shouldSkipRoutineRecall } from '../vector/recall-gate.js';
 import { planStageInjection } from '../memory/stage-on-demand.js';
 import { createEmbeddingCache, getEmbeddingCacheKey } from '../vector/embedding-cache.js';
 import { runApiRequest } from '../shared/request-policy.js';
@@ -48,6 +49,7 @@ export function createVectorMemoryService({
     compactEmbedding,
     createLocalEmbedding,
     getCustomEmbeddingsUrl,
+    getCustomRerankUrl = baseUrl => getCustomEmbeddingsUrl(baseUrl).replace(/\/embeddings$/, '/rerank'),
     readVectorMemoryFieldsFromUi,
     syncInjection,
     renderWorkbenchScope,
@@ -59,9 +61,9 @@ export function createVectorMemoryService({
     fetchImpl = globalThis.fetch,
     // 剧情事实: (state, recentConversationText) => names of the cards it mentions, joined into the recall keywords.
     getFactsKeywords = () => [],
-    // Or both hints at once: { keywords, floors }. Floors are where the promises a callback line reaches for were told;
-    // records there count one keyword hit, so they become candidates and score a little higher (no extra request).
+    // Or both hints at once: { keywords, floors, causalFloors, causalLinks, named }.
     getFactsHints = null,
+    getSceneEntities = null,
     getStageMemoryBlocks = null,
     // The floors this round leaves out of what it sends (send-trim): the model does not see them, so recall may bring them.
     getSkippedFloorIds = () => new Set(),
@@ -516,6 +518,7 @@ export function createVectorMemoryService({
             score,
             similarity,
             rerankScore: Number((item.rerankScore ?? score).toFixed(4)),
+            ...(item.apiRerankScore != null ? { apiRerankScore: Number(Number(item.apiRerankScore).toFixed(4)) } : {}),
         };
     }
     
@@ -770,6 +773,59 @@ export function createVectorMemoryService({
             throw new Error('嵌入向量接口没有返回有效数值向量，请确认模型支持 embeddings。');
         }
         return embedding.map(Number);
+    }
+
+    function normalizeRerankScore(raw) {
+        const value = Number(raw);
+        if (!Number.isFinite(value)) return null;
+        if (value >= 0 && value <= 1) return value;
+        return 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, value))));
+    }
+
+    async function fetchCustomRerank(queryText, documents, state = ensureState(), options = {}) {
+        const rerankConfig = state.vectorMemory.rerankCustomApi || {};
+        const embedConfig = state.vectorMemory.customApi || {};
+        const queryConfig = state.vectorMemory.queryCustomApi || {};
+        const baseUrl = normalizeCustomApiBaseUrl(rerankConfig.baseUrl || embedConfig.baseUrl || queryConfig.baseUrl || '');
+        const apiKey = String(rerankConfig.apiKey || embedConfig.apiKey || queryConfig.apiKey || '').trim();
+        const model = String(rerankConfig.model || '').trim();
+        if (!baseUrl || !model) {
+            throw new Error('重排接口需要填写精排模型；接口地址和密钥可留空复用嵌入接口。');
+        }
+        const docs = (Array.isArray(documents) ? documents : []).map(doc => String(doc || ''));
+        if (!docs.length) return new Map();
+        const data = await runApiRequest({
+            url: getCustomRerankUrl(baseUrl),
+            fetchImpl,
+            onDispatch: () => recordRequest(state, 'rerank'),
+            signal: options.signal,
+            timeoutMs: 25000,
+            formatError: response => formatApiFailure(response, '向量精排接口请求失败'),
+            init: {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+                },
+                body: JSON.stringify({ model, query: String(queryText || ''), documents: docs, top_n: docs.length }),
+            },
+        });
+        const rows = Array.isArray(data?.results) ? data.results : Array.isArray(data?.data) ? data.data : null;
+        if (!rows || !rows.length) {
+            throw new Error('向量精排接口没有返回有效的 results 列表，请确认模型支持 /v1/rerank。');
+        }
+        const scores = new Map();
+        for (const row of rows) {
+            const idx = Number(row?.index);
+            const norm = normalizeRerankScore(row?.relevance_score ?? row?.score);
+            if (Number.isInteger(idx) && idx >= 0 && idx < docs.length && norm !== null) {
+                scores.set(idx, norm);
+            }
+        }
+        if (!scores.size) {
+            throw new Error('向量精排接口返回中没有可读取的相关度分数。');
+        }
+        return scores;
     }
 
     // Building an index used to send one request per text, one after another: thousands of floors took most of
@@ -1069,6 +1125,36 @@ export function createVectorMemoryService({
             const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
             return clearVectorRecall(`可召回内容都还在可见最近 ${contextWindowMessages} 楼内，已跳过向量召回。`, state);
         }
+        // 剧情事实 hints & on-demand recall gate run locally before any query-rewrite / embedding / rerank API request.
+        let factsKeywords = [], factsFloors = [], factsCausalFloors = [], factsCausalLinks = [], factsNamed = [];
+        let recentUserLines = [];
+        try {
+            const recent = getVectorQueryText(state, explicitQuery).split(/\n\n关键词提示：/)[0];
+            const visibleCount = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
+            const { lines, before } = latestUserLines(getRecentRecallMessages(state, visibleCount + 3));
+            recentUserLines = lines;
+            const hints = getFactsHints
+                ? getFactsHints(state, recent, { line: String(explicitQuery || '').trim() || lines.join('\n'), visible: (explicitQuery ? [...lines, ...before] : before).join('\n') }) || {}
+                : { keywords: getFactsKeywords(state, recent) };
+            factsKeywords = unique(hints.keywords || []);
+            factsFloors = [...new Set((hints.floors || []).filter(Number.isInteger))];
+            factsCausalFloors = [...new Set((hints.causalFloors || []).filter(Number.isInteger))];
+            factsCausalLinks = Array.isArray(hints.causalLinks) ? hints.causalLinks : [];
+            factsNamed = Array.isArray(hints.named) ? hints.named : [];
+        } catch (error) { console.warn('[BakemonoMemory] facts keywords failed', error); }
+
+        const configuredTriggers = parseList(state.vectorMemory.keywordTriggers);
+        const gate = shouldSkipRoutineRecall({
+            explicitQuery,
+            gateEnabled: state.vectorMemory.recallGateEnabled !== false,
+            userLines: recentUserLines,
+            factsHints: { keywords: factsKeywords, floors: factsFloors, causalFloors: factsCausalFloors, named: factsNamed },
+            keywordTriggers: configuredTriggers,
+        });
+        if (gate.skip) {
+            return clearVectorRecall(gate.reason, state);
+        }
+
         let weighted = [];
         // Query preparation writes its diagnostics only into this request's draft.
         const requestState = { ...state, vectorMemory: JSON.parse(configKey) };
@@ -1084,7 +1170,7 @@ export function createVectorMemoryService({
         if (!queries.length) {
             return clearVectorRecall('查询重写没有生成有效检索句，本轮不召回。', state);
         }
-    
+
         let queryEmbeddings = [];
         try {
             queryEmbeddings = await getQueryEmbeddings(queries, state, { signal: controller.signal });
@@ -1101,22 +1187,9 @@ export function createVectorMemoryService({
             return clearVectorRecall('向量维度不一致，请刷新索引；本次未混用不同维度。', state);
         }
         const inferredKeywords = requestState.vectorMemory.lastInferredKeywords || [];
-        // 剧情事实: every name of the cards the recent conversation mentions, so an older summary that used
-        // another name still scores on keywords (no extra request).
-        let factsKeywords = [], factsFloors = [], factsNamed = [];
-        try {
-            const recent = getVectorQueryText(state, explicitQuery).split(/\n\n关键词提示：/)[0];
-            const visibleCount = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
-            const { lines, before } = latestUserLines(getRecentRecallMessages(state, visibleCount + 3));
-            const hints = getFactsHints
-                ? getFactsHints(state, recent, { line: String(explicitQuery || '').trim() || lines.join('\n'), visible: (explicitQuery ? [...lines, ...before] : before).join('\n') }) || {}
-                : { keywords: getFactsKeywords(state, recent) };
-            factsKeywords = unique(hints.keywords || []);
-            factsFloors = [...new Set((hints.floors || []).filter(Number.isInteger))];
-            factsNamed = Array.isArray(hints.named) ? hints.named : [];
-        }
-        catch (error) { console.warn(`[BakemonoMemory] facts keywords failed`, error); }
-        const keywords = unique([...parseList(state.vectorMemory.keywordTriggers), ...inferredKeywords, ...factsKeywords]);
+        const keywords = unique([...configuredTriggers, ...inferredKeywords, ...factsKeywords]);
+        let sceneEntities = [];
+        try { sceneEntities = unique((getSceneEntities?.(state) || []).filter(name => String(name || '').trim().length >= 2)); } catch { sceneEntities = []; }
         const embeddingThreshold = Math.max(0, Number(state.vectorMemory.embeddingThreshold ?? state.vectorMemory.minScore ?? defaultVectorMemory.embeddingThreshold));
         const limits = recallLimits({ ...defaultVectorMemory, ...state.vectorMemory });
         const rerankCandidateCount = Math.max(1, Number(state.vectorMemory.rerankCandidateCount || state.vectorMemory.topK || defaultVectorMemory.rerankCandidateCount),
@@ -1124,9 +1197,13 @@ export function createVectorMemoryService({
         const scored = recallRecords.map(record => {
             const similarities = queryEmbeddings.map((embedding, index) => cosineSimilarity(embedding, record.embedding || []) * weighted[index].weight);
             const similarity = similarities.length ? Math.max(...similarities) : 0;
+            const recordFloors = [record.messageId, ...(record.sourceMessageIds || [])].map(Number).filter(Number.isInteger);
             // A floor 剧情事实 points at (where a promise the line reaches for was told) counts as one keyword match.
-            const factsHint = !!factsFloors.length && [record.messageId, ...(record.sourceMessageIds || [])].some(floor => factsFloors.includes(Number(floor)));
-            const keywordHits = countKeywordHits(`${record.title}\n${record.summary || ''}\n${record.text}`, keywords);
+            const factsHint = !!factsFloors.length && recordFloors.some(floor => factsFloors.includes(floor));
+            const causalHit = !!factsCausalFloors.length && recordFloors.some(floor => factsCausalFloors.includes(floor));
+            const docText = `${record.title}\n${record.summary || ''}\n${record.text}`;
+            const keywordHits = countKeywordHits(docText, keywords);
+            const sceneEntityHits = sceneEntities.length ? countKeywordHits(docText, sceneEntities) : 0;
             return {
                 ...record,
                 embeddingScore: similarity,
@@ -1134,9 +1211,11 @@ export function createVectorMemoryService({
                 similarity,
                 keywordHits,
                 ...(factsHint ? { factsHint } : {}),
+                ...(causalHit ? { causalHit } : {}),
+                ...(sceneEntityHits ? { sceneEntityHits } : {}),
             };
         });
-    
+
         markNamedRecords(scored, factsNamed);
         const preparedLexicalIndex = getLexicalIndex(state);
         const prepared = await preparedLexicalIndex.prepare(scored, {
@@ -1170,14 +1249,81 @@ export function createVectorMemoryService({
             .slice(0, rerankCandidateCount)
             .map(item => serializeVectorRecallItem(item, { previewLimit: 240, textLimit: 480 }));
         const bodies = new Map(getVectorSourceMessages(state).map(item => [Number(item.messageId), item.cleanedText]));
-        const groups = groupRecallCandidates(embeddingCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries);
+        let groups = groupRecallCandidates(embeddingCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries);
+
+        // Stage B (optional): Cross-encoder /v1/rerank API over top grouped candidates; falls back to Stage A on failure/timeout.
+        if (state.vectorMemory.rerankMode === 'api' && groups.length > 0) {
+            const topN = Math.min(16, groups.length);
+            const rerankQuery = String(explicitQuery || '').trim() || recentUserLines.join('\n').trim() || queries[0] || '';
+            const docs = groups.slice(0, topN).map(group => getClippedVectorText(group.summaryText || group.bodyText || group.matchedText || group.text || '', 1200));
+            try {
+                const apiScores = await fetchCustomRerank(rerankQuery, docs, state, { signal: controller.signal });
+                if (!isCurrent()) return [];
+                if (signature !== getVectorSourceSignature(state)) {
+                    if (configuration === indexConfigurationKey(state)) return deferSourceUpdate(state);
+                    return clearVectorRecall('精排期间正文或配置发生变化，请刷新索引后重试。', state);
+                }
+                if (apiScores.size > 0) {
+                    const blend = 0.72;
+                    groups = groups.map((group, index) => {
+                        if (!apiScores.has(index)) return group;
+                        const apiScore = apiScores.get(index);
+                        const localScore = Number(group.rerankScore ?? group.score ?? 0);
+                        const combined = Math.max(0, Math.min(1, apiScore * blend + localScore * (1 - blend)));
+                        return { ...group, localRerankScore: Number(localScore.toFixed(4)), apiRerankScore: Number(apiScore.toFixed(4)), rerankScore: combined, score: combined, hybridScore: combined };
+                    }).sort((a, b) => Number(!!b.guaranteed) - Number(!!a.guaranteed)
+                        || Number(b.rerankScore || 0) - Number(a.rerankScore || 0)
+                        || Number(b.embeddingScore ?? b.similarity ?? 0) - Number(a.embeddingScore ?? a.similarity ?? 0)
+                        || Number(b.messageId || 0) - Number(a.messageId || 0));
+                }
+            } catch (error) {
+                if (!isCurrent()) return [];
+                console.warn('[BakemonoMemory] /v1/rerank failed, falling back to local hybrid rerank', error);
+            }
+        }
+
+        // Build causal floor lookup pool from recallable records so 2-hop causal expansion can pull origin floors (#12 ← #58).
+        const causalPool = new Map();
+        if (factsCausalLinks.length) {
+            for (const record of scored) {
+                if (record.isSavedSummary || record.memoryHash) continue;
+                const floorNo = Number(record.messageId);
+                if (!Number.isInteger(floorNo)) continue;
+                const existing = causalPool.get(floorNo) || {
+                    id: record.id,
+                    messageId: floorNo,
+                    role: record.role,
+                    isHidden: !!record.isHidden,
+                    sourceGroup: `floor:${floorNo}`,
+                    summaryText: '',
+                    summaryTitle: `${record.role === 'user' ? '用户摘要' : record.isHidden ? '隐藏摘要' : '助手摘要'} #${floorNo}`,
+                    bodyText: String(bodies.get(floorNo) || '').trim(),
+                    bodyTitle: `${record.role === 'user' ? '用户' : record.isHidden ? '隐藏楼层' : '助手'} #${floorNo}`,
+                    rerankScore: Number(record.score || 0),
+                    score: Number(record.score || 0),
+                    embeddingScore: Number(record.embeddingScore || 0),
+                    similarity: Number(record.similarity || 0),
+                    matchedText: record.text || '',
+                };
+                if (record.kind === 'summary' && record.text) {
+                    existing.summaryText = String(record.text).trim();
+                    existing.id = record.id;
+                }
+                existing.rerankScore = Math.max(existing.rerankScore, Number(record.score || 0));
+                existing.score = existing.rerankScore;
+                existing.embeddingScore = Math.max(existing.embeddingScore, Number(record.embeddingScore || 0));
+                existing.similarity = existing.embeddingScore;
+                causalPool.set(floorNo, existing);
+            }
+        }
+
         state.vectorMemory.lastQuery = queries.join('\n');
         state.vectorMemory.lastQueries = queries;
         state.vectorMemory.lastRewriteIntent = requestState.vectorMemory.lastRewriteIntent || '';
         state.vectorMemory.lastInferredKeywords = inferredKeywords;
         state.vectorMemory.lastFactsKeywords = factsKeywords;
         state.vectorMemory.lastFactsFloors = factsFloors;
-        const plan = { groups, signature, lastHits: null };
+        const plan = { groups, signature, causalLinks: factsCausalLinks, causalPool, lastHits: null };
         recallPlans.set(state, plan);
         applyRecallPlan(state, plan);
         state.vectorMemory.lastRecallSkippedReason = state.vectorMemory.lastHits.length ? '' : '没有找到够像的内容。';
@@ -1203,6 +1349,8 @@ export function createVectorMemoryService({
         const result = selectRecallPlan(plan.groups, { ...defaultVectorMemory, ...state.vectorMemory }, {
             isCurrent: hit => isRecallMemoryCurrent(hit, state),
             events: getVectorSavedSummarySources(state).filter(source => source.type === blockTypes.STAGE),
+            causalLinks: plan.causalLinks || [],
+            causalPool: plan.causalPool || null,
         });
         state.vectorMemory.lastRerankCandidates = result.decisions.map(item => serializeVectorRecallItem(item, {
             recallTier: item.recallTier, previewLimit: 260, textLimit: 520,
@@ -1221,13 +1369,13 @@ export function createVectorMemoryService({
         return result.text;
     }
 
-    // Whether recall can stand in this round for the chapters it replaces. Finding nothing similar, or everything still
-    // being in view, is recall working; anything else that stopped it is not.
+    // Whether recall can stand in this round for the chapters it replaces. Finding nothing similar, gating a pure filler
+    // line, or everything still being in view is recall working; anything else that stopped it is not.
     function isRecallReady(state = ensureState()) {
         const vector = state.vectorMemory;
         if (!vector?.enabled || !vector.records?.length || vector.dirty) return false;
         const reason = String(vector.lastRecallSkippedReason || '');
-        return !reason || /没有找到够像|还在可见最近/.test(reason);
+        return !reason || /没有找到够像|还在可见最近|无需翻找旧记忆|不含可检索词句/.test(reason);
     }
 
     function renderVectorMemorySection(state = ensureState()) {
@@ -1291,6 +1439,7 @@ export function createVectorMemoryService({
         scheduleVectorAutoIndex,
         getEmbeddingForText,
         fetchCustomEmbedding,
+        fetchCustomRerank,
         buildVectorMemoryIndex,
         pauseVectorIndex,
         isVectorIndexing: () => !!indexRun && !indexRun.finished && indexRun.state === ensureState(),

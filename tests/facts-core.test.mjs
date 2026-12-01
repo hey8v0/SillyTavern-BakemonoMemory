@@ -65,7 +65,7 @@ test('normalize drops broken cards, unknown fields and bad settings', () => {
         settings: { enabled: 'yes', budgetChars: -5, maxCards: 'many' }, history: [{ id: 'h1' }, null, 'x'] });
     assert.equal(facts.cards.length, 1);
     assert.equal(facts.cards[0].name, '林晚');
-    assert.deepEqual(Object.keys(facts.cards[0].fields), ['处境', '目标', '持有', '性格', '外貌', '备注']);
+    assert.deepEqual(Object.keys(facts.cards[0].fields), ['处境', '目标', '认知', '持有', '偏好', '性格', '外貌', '备注']);
     assert.deepEqual(facts.cards[0].userFields, ['处境']);
     assert.equal(facts.settings.enabled, true);
     assert.equal(facts.settings.budgetChars, 500);

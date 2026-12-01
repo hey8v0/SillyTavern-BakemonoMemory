@@ -4,6 +4,7 @@ import { isFirstReplyTurn, openingFloors, openingNote } from '../shared/opening.
 import { recallText } from '../facts/recall.js';
 import { wrapFactsInjection } from '../facts/injection.js';
 import { resolveFactsInjectDepth } from '../facts/model.js';
+import { deriveSceneFrame } from '../facts/scene-frame.js';
 import { planStageInjection, recentStageCount, stageIndexLine, stageOnDemandConfigured } from '../memory/stage-on-demand.js';
 
 export function createInjectionService({
@@ -29,6 +30,7 @@ export function createInjectionService({
     isRecallReady = () => false,
     // Floors left out by send-trim so dynamic facts depth counts the exact messages sent in coreChat.
     getSkippedFloorIds = () => new Set(),
+    getUserName = () => '',
 } = {}) {
     function updateInjectionFromSummaries() {
         const state = ensureState();
@@ -88,6 +90,22 @@ export function createInjectionService({
         // A chapter that came with a recalled floor is context: it does not name cards or point at every 线索 in it.
         const floorHits = state.vectorMemory?.enabled ? (state.vectorMemory.lastHits || []).filter(hit => hit.recallTier !== 'event') : [];
         const lookback = Math.max(recentFloors, Math.min(factsDepth, 16));
+        const userName = String(getUserName?.() || [...messages].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
+        const minSceneFloor = Math.max(0, messages.length - 12);
+        const recentSceneSummaries = [...(state.storySummaries || []), ...(state.blocks || []).filter(block => !block?.isGeneratedSummary)]
+            .map(item => {
+                const floors = [...(Array.isArray(item?.sourceMessageIds) ? item.sourceMessageIds : []), item?.messageId].map(Number).filter(Number.isInteger);
+                return floors.length ? { floorEnd: Math.max(...floors), content: item.content } : null;
+            })
+            .filter(item => item && item.floorEnd >= minSceneFloor && item.content);
+        const sceneFrame = state.facts?.settings?.enabled === false ? null : deriveSceneFrame({
+            chat: messages,
+            summaries: recentSceneSummaries,
+            facts: state.facts,
+            userName,
+            clockTime: sources.time,
+            lookbackFloors: Math.min(8, Math.max(4, recentFloors)),
+        });
         const recentParts = {
             scene: join(messages.slice(-2)),
             recent: join(messages.slice(-lookback)),
@@ -96,6 +114,8 @@ export function createInjectionService({
             coveredHashes: coveredStories,
             genericInjected: shouldInjectStory,
             factsDepth,
+            ...(userName ? { userName } : {}),
+            ...(sceneFrame?.hasSignal ? { sceneFrame } : {}),
         };
         // Positioned right before unconsolidated sent messages (or at fixed injectDepth when auto-depth is off).
         const factsResult = state.injection?.enabled === false ? null : renderFactsSection(state, recentParts);

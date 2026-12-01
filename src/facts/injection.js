@@ -9,7 +9,8 @@
  * When the budget runs out, the least relevant cards step down one rung at a time (one line → name only → left out),
  * the scene last. A card is never cut in the middle.
  */
-import { cardInvolvesPerson, cardMentions, cardTriggerHits, clip, describeCard, factFields, factKindLabels, injectionBudget, isOpenThread, latestFloor, storyOrder } from './model.js';
+import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, cardTriggerHits, clip, describeCard, factFields, factKindLabels, injectionBudget, isOpenThread, isUserPersonaCard, latestFloor, normalizeName, storyOrder } from './model.js';
+import { formatSceneFrameLine } from './scene-frame.js';
 
 // The section goes near the latest message as a block of its own (it changes from round to round, and whatever follows
 // a changed block in a prompt cannot be cached), so it says what it is.
@@ -70,7 +71,7 @@ export function renderFactCardLine(card, { timeline = 2 } = {}) {
     return `${cardHead(card)}${body ? '：' + body : ''}`;
 }
 // One line of what is the case now; a card with none of those fields gives its first field instead.
-const shortFields = { person: ['处境', '目标'], relationship: ['当前关系'], place: ['常在此处'], item: ['持有者'], thread: ['状态', '参与者'], rule: ['说明'], note: ['内容'] };
+const shortFields = { person: ['处境', '目标', '认知'], relationship: ['当前关系'], place: ['常在此处'], item: ['持有者'], thread: ['状态', '起因', '结果', '参与者'], rule: ['说明'], note: ['内容'] };
 export function renderFactCardShort(card) {
     let keys = (shortFields[card.kind] || []).filter(key => card.fields[key]);
     if (!keys.length) { const first = factFields[card.kind].find(key => card.fields[key]); keys = first ? [first] : []; }
@@ -81,7 +82,7 @@ export function renderFactCardShort(card) {
 // 伏笔与约定 come from the 线索 cards still open, so a closed one leaves the reminder by itself; the text the model
 // wrote into reflection.threads is used only by chats that have no 线索 cards (from before v1.36.0).
 export function renderOpenThreads(cards = []) {
-    return cards.filter(isOpenThread).map(card => `${card.name}（${[card.fields.状态 || '未了', card.fields.参与者, card.fields.期限 ? `期限 ${card.fields.期限}` : ''].filter(Boolean).join('；')}）`).join('、');
+    return cards.filter(isOpenThread).map(card => `${card.name}（${[card.fields.状态 || '未了', card.fields.起因 ? `起因 ${clip(card.fields.起因, 24)}` : '', card.fields.参与者, card.fields.期限 ? `期限 ${card.fields.期限}` : ''].filter(Boolean).join('；')}）`).join('、');
 }
 export function renderReflection(reflection, cards = []) {
     const threads = cards.some(card => card.kind === 'thread') ? renderOpenThreads(cards) : reflection?.threads || '';
@@ -91,15 +92,22 @@ export function renderReflection(reflection, cards = []) {
 }
 
 const marksLine = '（【】里是传闻、推测或只有部分人物知道的事，不是所有人物都知道的事实。）';
+const epistemicLine = '（人物的「认知」标明其知情与误解边界；扮演时严禁让角色提前知晓或说出其不知情、被隐瞒的事实。）';
 const emptyPlan = budget => ({ budget, used: 0, full: [], short: [], named: [], dropped: [], buffered: 0, over: false });
 
-// `recent`: { scene, recent, recalled, unconsolidated } (the latest floors, a few floors back, recalled old summaries,
-// and new summaries not yet consolidated), or one string that counts as the scene. Returns the text and a plan.
+// `recent`: { scene, recent, recalled, unconsolidated, userName } (the latest floors, a few floors back, recalled old
+// summaries, new summaries not yet consolidated, and the active user persona name), or one string that counts as the scene.
 export function renderFactsSection(facts, recent, { budgetChars = injectionBudget(facts?.settings || {}, 0).chars, injectReflection = facts?.settings?.injectReflection !== false } = {}) {
     if (!facts?.settings?.enabled) return { text: '', cards: [], omitted: 0, plan: emptyPlan(budgetChars) };
     const parts = recent && typeof recent === 'object' ? recent : { scene: String(recent || '') };
     const scene = String(parts.scene || ''), wide = [parts.scene, parts.recent, parts.recalled].filter(Boolean).join('\n');
-    // Floors recall brought back: the 线索 told there come along, closed ones too (a kept promise is still a memory).
+    const userName = String(parts.userName || '').trim();
+    const sceneFrame = parts.sceneFrame && typeof parts.sceneFrame === 'object' ? parts.sceneFrame : null;
+    const sceneFrameLine = formatSceneFrameLine(sceneFrame);
+    const presentSet = new Set((sceneFrame?.presentNames || []).map(normalizeName).filter(Boolean));
+    const departedSet = new Set((sceneFrame?.departedNames || []).map(normalizeName).filter(Boolean));
+    const matchesKeySet = (card, set) => set.size > 0 && (set.has(normalizeName(card.name)) || card.aliases.some(alias => set.has(normalizeName(alias))));
+    // Floors recall brought back: the 线索 told there (or causally linked to there) come along, closed ones too.
     const recalledFloors = new Set(parts.recalledFloors || []);
     const cards = facts.cards || [];
     const entries = new Map();
@@ -108,7 +116,12 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         if (previous && previous.priority >= priority) return;
         entries.set(card.id, { card, tier, want, level: want, priority });
     };
-    const scenePeople = cards.filter(card => card.kind === 'person' && cardMentions(card, scene) > 0);
+    const isUserInScene = card => card.status === 'active' && isUserPersonaCard(card, userName) && !!(scene.trim() || userName || presentSet.size);
+    const isDeparted = card => card.kind === 'person' && matchesKeySet(card, departedSet);
+    const isFramePresent = card => card.status === 'active' && !isDeparted(card)
+        && ((card.kind === 'person' && matchesKeySet(card, presentSet)) || (card.kind === 'place' && sceneFrame?.placeCardId === card.id));
+    const scenePeople = cards.filter(card => card.kind === 'person' && !isDeparted(card)
+        && (cardMentions(card, scene) > 0 || isUserInScene(card) || isFramePresent(card)));
     const involves = cardInvolvesPerson;
     for (const card of cards) {
         if (card.kind === 'note') { if (card.status === 'active' && card.fields.内容) add(card, 'note', 'full', 1e7); continue; }
@@ -116,7 +129,10 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         const inScene = cardMentions(card, scene), around = cardMentions(card, wide);
         const trigScene = active ? cardTriggerHits(card, scene) : 0, trigWide = active ? cardTriggerHits(card, wide) : 0;
         if (active && card.pinned) add(card, 'scene', 'full', 1e6 + inScene);
-        if (inScene) add(card, 'scene', 'full', (active ? 1e5 : 5e4) + inScene * 10 + around);
+        if (inScene && !isDeparted(card)) add(card, 'scene', 'full', (active ? 1e5 : 5e4) + inScene * 10 + around);
+        else if (inScene && isDeparted(card)) add(card, 'related', 'short', 4.8e4 + inScene * 5 + around);
+        else if (isUserInScene(card)) add(card, 'scene', 'full', 9.5e4 + around);
+        else if (isFramePresent(card)) add(card, 'scene', 'full', 9.2e4 + around);
         if (active && card.kind === 'relationship') {
             const parties = scenePeople.filter(person => involves(person, card)).length;
             if (parties >= 2) add(card, 'scene', 'full', 9e4 + parties);
@@ -124,7 +140,7 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         }
         if (!inScene && trigScene) add(card, 'related', 'short', 4.5e4 + trigScene * 5);
         if (isOpenThread(card) && scenePeople.some(person => involves(person, card))) add(card, 'related', 'short', 2e4 + around);
-        if (card.kind === 'thread' && (card.floors || []).some(floor => recalledFloors.has(floor))) add(card, 'related', 'short', 1.1e4 + around);
+        if (card.kind === 'thread' && [...(card.floors || []), ...cardCausalFloors(card), ...cardEffectFloors(card)].some(floor => recalledFloors.has(floor))) add(card, 'related', 'short', 1.2e4 + around);
         if (around) add(card, 'related', 'short', (active ? 1e4 : 5e3) + around);
         else if (trigWide) add(card, 'related', 'short', 8e3 + trigWide);
     }
@@ -167,12 +183,17 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
             : '';
         const body = [
             ...notes,
-            ...(now.length ? ['### 当前局面', ...now] : []),
+            ...((now.length || sceneFrameLine) ? ['### 当前局面', ...(sceneFrameLine ? [sceneFrameLine] : []), ...now] : []),
             ...(related.length ? ['### 其他相关', ...related] : []),
             ...(named.length ? [`另有：${named.join('、')}（这一轮没写详情，提到时会写出）`] : []),
             ...(buffered.length ? [bufferHead, ...buffered.map(item => item.line)] : []),
         ];
-        const factsText = body.length ? ['## 剧情事实', ...(cardLines.some(line => /【[^】\n]{1,14}】/.test(line)) ? [marksLine] : []), ...body].join('\n') : '';
+        const hasEpistemic = ordered.some(entry => ['full', 'short'].includes(entry.level) && entry.card.kind === 'person' && entry.card.fields?.认知);
+        const guardLines = [
+            ...(cardLines.some(line => /【[^】\n]{1,14}】/.test(line)) ? [marksLine] : []),
+            ...(hasEpistemic ? [epistemicLine] : []),
+        ];
+        const factsText = body.length ? ['## 剧情事实', ...guardLines, ...body].join('\n') : '';
         const threads = otherThreads.length ? otherThreads.join('、') : legacyThreads;
         const reflectionLines = injectReflection ? [['主线', facts.reflection?.mainline], ['伏笔与约定', threads], ['人物弧线', facts.reflection?.arcs], ['信息差', facts.reflection?.tensions]].filter(([, value]) => value).map(([label, value]) => `${label}：${value}`) : [];
         const reflectionText = reflectionLines.length ? '## 主线与伏笔\n' + reflectionLines.join('\n') : '';
@@ -203,6 +224,6 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         text = compose();
     }
     const names = level => ordered.filter(entry => entry.level === level).map(entry => entry.card.name);
-    const plan = { budget: budgetChars, used: text.length, full: names('full'), short: names('short'), named: names('name'), dropped: names('drop'), buffered: buffered.length, over: text.length > budgetChars };
+    const plan = { budget: budgetChars, used: text.length, full: names('full'), short: names('short'), named: names('name'), dropped: names('drop'), buffered: buffered.length, ...(sceneFrameLine ? { sceneFrame: sceneFrameLine.replace(/^当前场景帧：/, '') } : {}), over: text.length > budgetChars };
     return { text, cards: ordered.filter(entry => ['full', 'short'].includes(entry.level)).map(entry => entry.card), omitted: plan.named.length + plan.dropped.length, plan };
 }

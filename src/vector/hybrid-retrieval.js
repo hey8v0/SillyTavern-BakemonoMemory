@@ -53,11 +53,14 @@ export function computeHybridRerankScore(record = {}, options = {}) {
         : Math.max(0, Number(record.keywordHits || 0))) + (record.factsHint ? 1 : 0);
     const totalKeywords = Math.max(1, Number(options.explicitKeywordCount || keywordCount || 1));
     const keywordScore = Math.min(1, keywordCount / totalKeywords);
-    return Math.max(0, Math.min(1,
-        embeddingScore * semanticWeight
+    const base = embeddingScore * semanticWeight
         + lexicalScore * lexicalWeight
-        + keywordScore * keywordBoost,
-    ));
+        + keywordScore * keywordBoost;
+    const causalBonus = record.causalHit ? Math.max(0, Number(options.causalBoost ?? 0.08)) : 0;
+    const sceneBonus = base > 0.08 && Number(record.sceneEntityHits) > 0
+        ? Math.min(0.06, Number(record.sceneEntityHits) * 0.03)
+        : 0;
+    return Math.max(0, Math.min(1, base + causalBonus + sceneBonus));
 }
 
 function rankOf(records = []) {

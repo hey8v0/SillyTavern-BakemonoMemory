@@ -58,6 +58,7 @@ export function createVectorWorkbenchUi({
         query('#bakemono-memory-vector-safety-chars').val(fallback('recallSafetyChars'));
         query('#bakemono-memory-vector-start-after-ai').val(fallback('startAfterAiMessages'));
         query('#bakemono-memory-vector-skip-context').prop('checked', config.skipIfAllInContext !== false);
+        query('#bakemono-memory-vector-recall-gate').prop('checked', config.recallGateEnabled !== false);
         query('#bakemono-memory-vector-context-window').val(fallback('contextWindowMessages'));
         query('#bakemono-memory-vector-keywords').val(config.keywordTriggers || '');
         query('#bakemono-memory-vector-exclude-tags').val(fallback('excludeTags'));
@@ -69,6 +70,11 @@ export function createVectorWorkbenchUi({
         query('#bakemono-memory-vector-query-api-key').val(config.queryCustomApi?.apiKey || '');
         query('#bakemono-memory-vector-query-model').val(config.queryCustomApi?.model || '');
         renderVectorQueryModelOptions(config.queryCustomApi?.models || []);
+        query('#bakemono-memory-vector-rerank-mode').val(config.rerankMode || defaultVectorMemory.rerankMode || 'hybrid');
+        query('#bakemono-memory-vector-rerank-base-url').val(config.rerankCustomApi?.baseUrl || '');
+        query('#bakemono-memory-vector-rerank-api-key').val(config.rerankCustomApi?.apiKey || '');
+        query('#bakemono-memory-vector-rerank-model').val(config.rerankCustomApi?.model || '');
+        renderVectorRerankModelOptions(config.rerankCustomApi?.models || []);
         query('#bakemono-memory-vector-provider').val(config.embeddingProvider || defaultVectorMemory.embeddingProvider);
         query('#bakemono-memory-vector-base-url').val(config.customApi?.baseUrl || '');
         query('#bakemono-memory-vector-api-key').val(config.customApi?.apiKey || '');
@@ -85,14 +91,17 @@ export function createVectorWorkbenchUi({
         const checked = selector => !!query(selector).prop?.('checked');
         const queryMode = String(val('#bakemono-memory-vector-query-mode') || 'off');
         const queryProvider = String(val('#bakemono-memory-vector-query-provider') || 'tavern');
+        const rerankMode = String(val('#bakemono-memory-vector-rerank-mode') || 'hybrid');
         const embedCustom = val('#bakemono-memory-vector-provider') === 'custom-openai';
+        const queryLabel = queryMode === 'local' ? '本地改写' : queryMode === 'off' ? '不改写' : '模型改写';
         query('#bakemono-memory-vector-set-amount').text(`摘要 ${val('#bakemono-memory-vector-max-summary-recall') ?? ''} · 正文 ${val('#bakemono-memory-vector-full-recall-count') ?? ''}`);
-        query('#bakemono-memory-vector-set-query').text(queryMode === 'local' ? '本地改写' : queryMode === 'off' ? '不改写' : '模型改写');
+        query('#bakemono-memory-vector-set-query').text(rerankMode === 'api' ? `${queryLabel} · 模型精排` : queryLabel);
         query('#bakemono-memory-vector-set-index').text(checked('#bakemono-memory-vector-auto-index') ? '自动更新' : '手动更新');
         const cap = Number(val('#bakemono-memory-vector-max-dimensions')) || 0;
         query('#bakemono-memory-vector-set-embed').text(embedCustom ? '自定义接口' + (cap ? ` · ${cap} 维` : '') : '本地哈希向量');
         query('[data-bk-vec-when="query-model"]').prop('hidden', queryMode !== 'model-required');
         query('[data-bk-vec-when="query-custom"]').prop('hidden', queryMode !== 'model-required' || queryProvider !== 'custom');
+        query('[data-bk-vec-when="rerank-api"]').prop('hidden', rerankMode !== 'api');
         query('[data-bk-vec-when="embed-custom"]').prop('hidden', !embedCustom);
     }
 
@@ -159,6 +168,7 @@ export function createVectorWorkbenchUi({
         const text = plainText(kept ? fullText || item.preview : item.text || item.preview);
         const why = [
             `相似度 ${item.similarity ?? 0}`,
+            item.apiRerankScore != null ? `精排 ${item.apiRerankScore}` : '',
             item.lexicalScore ? `词项 ${item.lexicalScore}` : '',
             item.keywordHits ? `关键词 ${item.keywordHits}` : '',
             item.matchedPhrases?.length ? `匹配：${item.matchedPhrases.slice(0, 6).join('、')}` : '',
@@ -232,6 +242,10 @@ export function createVectorWorkbenchUi({
         renderModelPicker(document, 'bakemono-memory-vector-query-model', models, options);
     }
 
+    function renderVectorRerankModelOptions(models = [], options) {
+        renderModelPicker(document, 'bakemono-memory-vector-rerank-model', models, options);
+    }
+
     return {
         renderVectorConfigurationFields,
         renderVectorMemoryPanel,
@@ -240,5 +254,6 @@ export function createVectorWorkbenchUi({
         toggleVectorView,
         renderVectorModelOptions,
         renderVectorQueryModelOptions,
+        renderVectorRerankModelOptions,
     };
 }

@@ -9,14 +9,17 @@ export function createVectorActionsController({
     getCustomModelsUrl,
     extractCustomModelIds,
     extractEmbeddingModelCandidates = extractCustomModelIds,
+    extractRerankModelCandidates = extractCustomModelIds,
     formatApiFailure = response => `拉取模型失败：${response.status} ${response.statusText}`,
     renderVectorModelOptions,
     renderVectorQueryModelOptions,
+    renderVectorRerankModelOptions = () => {},
     toastr,
     getVectorSourceSignature,
     markVectorIndexDirty,
     retrieveVectorMemoryHits,
     fetchCustomEmbedding,
+    fetchCustomRerank = null,
     syncInjection,
     renderWorkbenchScope,
     workbenchRenderScopes,
@@ -33,7 +36,7 @@ export function createVectorActionsController({
     toggleVectorView = () => {},
     renderVectorSettingsSummary = () => {},
 } = {}) {
-    const modelRequests = { embedding: 0, query: 0 };
+    const modelRequests = { embedding: 0, query: 0, rerank: 0 };
     let saveRequest = 0;
     async function saveVectorConfiguration(state, label) {
         const request = ++saveRequest;
@@ -55,7 +58,7 @@ export function createVectorActionsController({
     }
     function modelDraftTicket(kind, state) {
         const draft = readVectorFormDraft ? readVectorFormDraft(state) : state;
-        const signature = value => JSON.stringify([value.vectorMemory.customApi, value.vectorMemory.queryCustomApi]);
+        const signature = value => JSON.stringify([value.vectorMemory.customApi, value.vectorMemory.queryCustomApi, value.vectorMemory.rerankCustomApi]);
         const expected = signature(draft), revision = state.activeConfigSignature;
         const committed = state.vectorMemory;
         const requestId = ++modelRequests[kind];
@@ -161,6 +164,58 @@ export function createVectorActionsController({
             return false;
         } finally {
             toastr.clear(toast);
+        }
+    }
+
+    async function fetchVectorRerankModels() {
+        const state = ensureState();
+        const ticket = modelDraftTicket('rerank', state);
+        const rerankConfig = ticket.draft.vectorMemory.rerankCustomApi || {};
+        const embeddingConfig = ticket.draft.vectorMemory.customApi || {};
+        const baseUrl = normalizeCustomApiBaseUrl(rerankConfig.baseUrl || embeddingConfig.baseUrl);
+        const apiKey = String(rerankConfig.apiKey || embeddingConfig.apiKey || '').trim();
+        if (!baseUrl) {
+            toastr.warning('请先填写精排接口地址，或填写下方嵌入向量接口地址以便复用。');
+            return false;
+        }
+        const toast = toastr.info('正在拉取精排模型列表...', '剧情剪辑台', { timeOut: 0, extendedTimeOut: 0 });
+        try {
+            getQianfanPersonalModelCatalog(baseUrl, 'rerank');
+            const response = await fetchImpl(getCustomModelsUrl(baseUrl), {
+                method: 'GET',
+                headers: { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
+            });
+            if (!response.ok) throw new Error(formatApiFailure(response, '拉取模型失败'));
+            const models = extractRerankModelCandidates(await response.json());
+            ticket.assertCurrent();
+            if (!models.length) throw new Error('接口返回里没有找到模型 ID。');
+            renderVectorRerankModelOptions(models, { refresh: true });
+            toastr.success(`已拉取 ${models.length} 个精排模型候选，请选择支持 /v1/rerank 的重排模型，也可手动填写。`);
+            return true;
+        } catch (error) {
+            toastr.error(error?.message || String(error), '精排模型拉取失败');
+            return false;
+        } finally {
+            toastr.clear(toast);
+        }
+    }
+
+    async function testRerankConnection() {
+        if (!fetchCustomRerank) return false;
+        const state = ensureState();
+        const committed = state.vectorMemory.rerankCustomApi;
+        try {
+            const draft = readVectorFormDraft ? readVectorFormDraft(state) : state;
+            const scores = await fetchCustomRerank('寻找铜钥匙', ['外公把铜钥匙交给了我', '今天集市卖鱼'], draft);
+            if (ensureState() !== state || state.vectorMemory.rerankCustomApi !== committed) {
+                throw new Error('测试期间配置或聊天已切换，请在当前配置重新测试。');
+            }
+            const unchanged = JSON.stringify(draft.vectorMemory.rerankCustomApi) === JSON.stringify(committed);
+            toastr.success(`精排接口测试通过：返回 ${scores.size} 条相关性得分。${unchanged ? '使用已保存的接口配置。' : '测试的是输入框草稿，请先保存设置后再正式启用。'}未发送聊天正文。`);
+            return true;
+        } catch (error) {
+            toastr.error(error instanceof TypeError ? '连接失败：可能是网络、证书或跨域限制，请检查服务商是否支持 /v1/rerank 直连。' : error?.message || String(error), '精排接口测试失败');
+            return false;
         }
     }
     
@@ -272,6 +327,8 @@ export function createVectorActionsController({
         fetchVectorEmbeddingModels,
         testEmbeddingConnection,
         fetchVectorQueryModels,
+        fetchVectorRerankModels,
+        testRerankConnection,
         applyVectorMemorySettings,
         persistVectorEnabledFromUi,
         testVectorMemoryRetrieval,

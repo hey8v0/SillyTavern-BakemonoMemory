@@ -10,20 +10,20 @@ export const factKindLabels = Object.freeze({
 });
 // Field order is the order they are shown and injected: what helps the next reply first.
 export const factFields = Object.freeze({
-    person: ['处境', '目标', '持有', '性格', '外貌', '备注'],
+    person: ['处境', '目标', '认知', '持有', '偏好', '性格', '外貌', '备注'],
     relationship: ['双方', '当前关系', '态度', '基础关系'],
     place: ['描述', '常在此处'],
     item: ['持有者', '描述', '意义'],
-    thread: ['内容', '状态', '参与者', '期限'],
+    thread: ['内容', '状态', '起因', '结果', '参与者', '期限'],
     rule: ['说明', '影响范围'],
     note: ['内容'],
 });
 export const factFieldHints = Object.freeze({
-    person: { 处境: '当前位置、伤势、情绪、正在做什么', 目标: '想要什么、在追求什么、动机', 持有: '随身或名下的重要物品', 性格: '稳定的性格特征', 外貌: '外貌与衣着中稳定的部分', 备注: '说法、传闻、其他' },
+    person: { 处境: '当前位置、伤势、情绪、正在做什么', 目标: '想要什么、在追求什么、动机', 认知: '知晓的秘密、被隐瞒或误以为真的事', 持有: '随身或名下的重要物品', 偏好: '喜好、习惯、雷点禁忌与相处默契', 性格: '稳定的性格特征', 外貌: '外貌与衣着中稳定的部分', 备注: '说法、传闻、其他' },
     relationship: { 双方: '甲 与 乙', 当前关系: '现在的流动状态，如冷战中、秘密恋人', 态度: '甲对乙 / 乙对甲，分开写', 基础关系: '稳定身份，如继母与继子、同僚' },
     place: { 描述: '是什么地方、现在的样子', 常在此处: '经常在这里的人' },
     item: { 持有者: '现在在谁手上、放在哪', 描述: '是什么', 意义: '对剧情或人物的意义' },
-    thread: { 内容: '约定、任务或伏笔是什么', 状态: '未了 / 已了 / 失效', 参与者: '牵涉的人', 期限: '何时之前' },
+    thread: { 内容: '约定、任务或伏笔是什么', 状态: '未了 / 已了 / 失效', 起因: '由哪件事或第几楼引发', 结果: '造成的后果或后续影响', 参与者: '牵涉的人', 期限: '何时之前' },
     rule: { 说明: '设定内容', 影响范围: '影响哪些人、地方或事' },
     note: { 内容: '只由你填写，模型只读' },
 });
@@ -76,11 +76,11 @@ export function injectionBudget(settings = {}, contextTokens = 0) {
 // How long a field should be, told to the model. Nothing is cut when written: a field well past its limit is asked to
 // be rewritten at the next 整理. Fields the user wrote and cards just imported are left as they are.
 export const factFieldLimits = Object.freeze({
-    person: { 处境: 60, 目标: 60, 持有: 40, 性格: 40, 外貌: 40, 备注: 120 },
+    person: { 处境: 60, 目标: 60, 认知: 60, 持有: 40, 偏好: 50, 性格: 40, 外貌: 40, 备注: 120 },
     relationship: { 双方: 20, 当前关系: 40, 态度: 60, 基础关系: 20 },
     place: { 描述: 60, 常在此处: 30 },
     item: { 持有者: 20, 描述: 40, 意义: 40 },
-    thread: { 内容: 60, 状态: 20, 参与者: 30, 期限: 20 },
+    thread: { 内容: 60, 状态: 20, 起因: 50, 结果: 50, 参与者: 30, 期限: 20 },
     rule: { 说明: 100, 影响范围: 30 },
     note: {},
 });
@@ -163,6 +163,10 @@ export function normalizeCard(value, index = 0) {
         // The floors whose 剧情摘要 mention this card (when it was consolidated): where its facts come from, and where
         // recall can look for the old events. Floors only; the text stays in the summaries.
         floors: floorList(value.floors, cardFloorCap),
+        // Optional explicit causal origin floors (also parsed dynamically from 起因 floor anchors via cardCausalFloors).
+        ...(Array.isArray(value.causalFloors || value.causes) && floorList(value.causalFloors || value.causes, 16).length
+            ? { causalFloors: floorList(value.causalFloors || value.causes, 16) }
+            : {}),
         // From which floor each current-state field (and `__status`) holds: the first floor of the batch that set it.
         // Material from before that floor cannot replace it (see applyFactsUpdate).
         asOf: Object.fromEntries(Object.entries(value.asOf && typeof value.asOf === 'object' ? value.asOf : {})
@@ -174,6 +178,38 @@ export const cardFloorCap = 40;
 // Sorted, unique, whole floors; the latest `max` are kept.
 export function floorList(values, max = cardFloorCap) {
     return [...new Set((Array.isArray(values) ? values : []).filter(Number.isInteger))].sort((a, b) => a - b).slice(-max);
+}
+
+// Extracts floor numbers referenced in causal/provenance prose (“第 12 楼”, “第12–14楼”, “#12”).
+export function extractFloorRefs(textValue, { maxSpan = 6, max = 16 } = {}) {
+    const source = String(textValue || '');
+    if (!source) return [];
+    const out = [];
+    for (const match of source.matchAll(/第\s*(\d{1,6})(?:\s*[-–—~至到]\s*(\d{1,6}))?\s*楼/g)) {
+        const start = Number(match[1]);
+        const end = match[2] != null ? Number(match[2]) : start;
+        if (!Number.isInteger(start) || !Number.isInteger(end)) continue;
+        const lo = Math.min(start, end), hi = Math.max(start, end);
+        if (hi - lo <= maxSpan) { for (let f = lo; f <= hi; f++) out.push(f); }
+        else out.push(lo, hi);
+    }
+    for (const match of source.matchAll(/(?:^|[^\w])#(\d{1,6})(?!\d)/g)) {
+        const floor = Number(match[1]);
+        if (Number.isInteger(floor)) out.push(floor);
+    }
+    return floorList(out, max);
+}
+
+export function cardCausalFloors(card) {
+    if (!card) return [];
+    const explicit = Array.isArray(card.causalFloors) ? card.causalFloors : [];
+    const fromCause = card.fields?.起因 ? extractFloorRefs(card.fields.起因) : [];
+    return floorList([...explicit, ...fromCause], 16);
+}
+
+export function cardEffectFloors(card) {
+    if (!card?.fields?.结果) return [];
+    return extractFloorRefs(card.fields.结果);
 }
 
 // The transitions worth keeping per card: the current-state fields changing from one value to another, and the
@@ -302,6 +338,12 @@ export function cardMatchesName(card, name) {
     const key = normalizeName(name);
     return !!key && (normalizeName(card.name) === key || card.aliases.some(alias => normalizeName(alias) === key));
 }
+export function isUserPersonaCard(card, userName = '') {
+    if (!card || card.kind !== 'person') return false;
+    if (cardMatchesName(card, '{{user}}')) return true;
+    const clean = text(userName, 200);
+    return !!clean && cardMatchesName(card, clean);
+}
 
 // Kinds that name the same sort of thing: a 约定 the model calls a thread one time and a rule the next is one card.
 // A person, a place and an item with the same name are three.
@@ -317,8 +359,9 @@ export function findCard(cards, name, kind = null) {
 }
 
 // Fields that state what is the case now. Anything a character says, believes or guesses goes to the note field
-// instead, marked, so the model sees it as hearsay and the current state is not rewritten by it.
-export const currentStateFields = Object.freeze({ person: ['处境', '目标', '持有'], item: ['持有者'], relationship: ['当前关系'], thread: ['状态'], place: ['常在此处'] });
+// instead, marked, so the model sees it as hearsay and the current state is not rewritten by it (except 认知, which
+// explicitly records a person's epistemic boundaries, secrets known, and misconceptions).
+export const currentStateFields = Object.freeze({ person: ['处境', '目标', '认知', '持有'], item: ['持有者'], relationship: ['当前关系'], thread: ['状态'], place: ['常在此处'] });
 export const noteFieldOf = Object.freeze({ person: '备注', item: '描述', relationship: '态度', thread: '内容', place: '描述', rule: '说明', note: '内容' });
 export const hearsayMarker = /【(?:声称|猜测|推测|传闻|已推翻|秘密)】|【[^】\n]{1,12}(?:认为|知道)】/;
 const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -444,7 +487,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         // Hearsay in a current-state field moves to the note field, marked as it came.
         const note = noteFieldOf[targetKind];
         for (const key of currentStateFields[targetKind] || []) {
-            if (!note || key === note) continue;
+            if (!note || key === note || key === '认知') continue;
             for (const incomingFields of [fields, added]) {
                 if (!incomingFields[key]) continue;
                 const mark = hearsayMarker.test(incomingFields[key]) ? '' : reportedSpeech(incomingFields[key], people);
@@ -458,7 +501,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         if (!card) {
             for (const [key, value] of Object.entries(added)) fields[key] = appendText(fields[key], value);
             if (!Object.keys(fields).length) { warnings.push(`「${name}」没有任何内容，已跳过`); return; }
-            card = normalizeCard({ id: `fact-${getHash(`${kind}|${name}|${now}|${index}`)}`, kind, name, aliases, triggers: incoming.triggers, fields, updatedAt: now, sourceStage: stageHash }, index);
+            card = normalizeCard({ id: `fact-${getHash(`${kind}|${name}|${now}|${index}`)}`, kind, name, aliases, triggers: incoming.triggers, causes: incoming.causes || incoming.causalFloors, fields, updatedAt: now, sourceStage: stageHash }, index);
             markState(card, transitionFields(kind).filter(key => card.fields[key]));
             facts.cards.push(card);
             touched.add(card.id);
@@ -466,7 +509,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
             return;
         }
         const before = { ...card.fields }, kept = [];
-        const metaBefore = { updatedAt: card.updatedAt, updatedBy: card.updatedBy, sourceStage: card.sourceStage, aliases: [...card.aliases], triggers: [...(card.triggers || [])], triggersBy: card.triggersBy || 'facts', asOf: { ...(card.asOf || {}) }, statusBy: card.statusBy };
+        const metaBefore = { updatedAt: card.updatedAt, updatedBy: card.updatedBy, sourceStage: card.sourceStage, aliases: [...card.aliases], triggers: [...(card.triggers || [])], triggersBy: card.triggersBy || 'facts', ...(card.causalFloors ? { causalFloors: [...card.causalFloors] } : {}), asOf: { ...(card.asOf || {}) }, statusBy: card.statusBy };
         const after = { ...card.fields };
         const stateKeys = transitionFields(card.kind);
         const stale = (key, value) => {
@@ -509,13 +552,19 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
             nextTriggers = normalizeTriggers(card.triggers, card.name, allAliases);
             triggersChanged = JSON.stringify(nextTriggers) !== JSON.stringify(card.triggers || []);
         }
-        const changed = Object.keys(after).some(key => after[key] !== before[key]) || newAliases.length || triggersChanged;
+        const incomingCauses = Array.isArray(incoming.causes || incoming.causalFloors) ? floorList(incoming.causes || incoming.causalFloors, 16) : null;
+        const causesChanged = incomingCauses !== null && JSON.stringify(incomingCauses) !== JSON.stringify(card.causalFloors || []);
+        const changed = Object.keys(after).some(key => after[key] !== before[key]) || newAliases.length || triggersChanged || causesChanged;
         if (!changed) return;
         const moved = Object.keys(after).filter(key => after[key] !== before[key]);
         const compacted = moved.filter(key => after[key] && pastLimit(card.kind, key, before[key]) && !pastLimit(card.kind, key, after[key]));
         card.fields = after;
         card.aliases = allAliases;
         if (triggersChanged) card.triggers = nextTriggers;
+        if (causesChanged) {
+            if (incomingCauses.length) card.causalFloors = incomingCauses;
+            else delete card.causalFloors;
+        }
         markState(card, stateKeys.filter(key => moved.includes(key) && !compacted.includes(key)));
         card.updatedAt = now;
         card.updatedBy = trigger === 'user' ? 'user' : 'facts';
@@ -560,6 +609,8 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         keep.aliases = [...new Set([...keep.aliases, remove.name, ...remove.aliases])].filter(alias => normalizeName(alias) !== normalizeName(keep.name));
         keep.triggers = normalizeTriggers([...(keep.triggers || []), ...(remove.triggers || [])], keep.name, keep.aliases);
         keep.floors = floorList([...(keep.floors || []), ...(remove.floors || [])]);
+        const mergedCauses = floorList([...(keep.causalFloors || []), ...(remove.causalFloors || [])], 16);
+        if (mergedCauses.length) keep.causalFloors = mergedCauses;
         keep.pinned = keep.pinned || remove.pinned;
         keep.updatedAt = now;
         facts.cards = facts.cards.filter(card => card.id !== remove.id);
@@ -652,7 +703,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         recordChangeTransitions(card, change, { floor: Number.isInteger(floorTo) ? floorTo : null, at: now, entryId, floors });
         // The undo record keeps only what this change moved (aliases, state floors, who set the status, stage).
         const meta = change.metaBefore;
-        if (meta) for (const key of ['aliases', 'triggers', 'triggersBy', 'asOf', 'statusBy', 'sourceStage', 'floors']) if (JSON.stringify(meta[key] ?? null) === JSON.stringify(card[key] ?? null)) delete meta[key];
+        if (meta) for (const key of ['aliases', 'triggers', 'triggersBy', 'causalFloors', 'asOf', 'statusBy', 'sourceStage', 'floors']) if (JSON.stringify(meta[key] ?? null) === JSON.stringify(card[key] ?? null)) delete meta[key];
     }
     const entry = { id: entryId, at: now, trigger, stageHash, ...(sweptStages.length ? { deepStages: sweptStages } : {}), taskId, changes,
         floorBefore, floorFrom: from, floorTo: Number.isInteger(floorTo) ? floorTo : null, sources: read, conflicts: conflictIds,
@@ -684,7 +735,10 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
             card.fields[key] = before;
         }
         card.status = change.statusBefore || card.status;
-        if (change.metaBefore && !editedSince) Object.assign(card, change.metaBefore, { ...(change.metaBefore.aliases ? { aliases: [...change.metaBefore.aliases] } : {}), ...(change.metaBefore.triggers ? { triggers: [...change.metaBefore.triggers] } : {}), ...(change.metaBefore.asOf ? { asOf: { ...change.metaBefore.asOf } } : {}), ...(change.metaBefore.floors ? { floors: [...change.metaBefore.floors] } : {}) });
+        if (change.metaBefore && !editedSince) {
+            Object.assign(card, change.metaBefore, { ...(change.metaBefore.aliases ? { aliases: [...change.metaBefore.aliases] } : {}), ...(change.metaBefore.triggers ? { triggers: [...change.metaBefore.triggers] } : {}), ...(change.metaBefore.causalFloors ? { causalFloors: [...change.metaBefore.causalFloors] } : {}), ...(change.metaBefore.asOf ? { asOf: { ...change.metaBefore.asOf } } : {}), ...(change.metaBefore.floors ? { floors: [...change.metaBefore.floors] } : {}) });
+            if ('causalFloors' in change.metaBefore && !change.metaBefore.causalFloors?.length) delete card.causalFloors;
+        }
         else if (!editedSince) card.updatedAt = now;
         else if (change.metaBefore?.asOf) card.asOf = { ...change.metaBefore.asOf };
         if (!change.metaBefore?.floors && (change.floorsAdded || change.floorsDropped)) card.floors = floorList([...(card.floors || []).filter(floor => !(change.floorsAdded || []).includes(floor)), ...(change.floorsDropped || [])]);

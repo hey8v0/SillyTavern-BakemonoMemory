@@ -32,6 +32,8 @@ export function createWorkbenchActionController({
     fetchVectorEmbeddingModels,
     testEmbeddingConnection,
     fetchVectorQueryModels,
+    fetchVectorRerankModels = async () => false,
+    testRerankConnection = async () => false,
     clearVectorMemoryIndex,
     runVisibleOperation,
     enableSendTrim = () => {},
@@ -101,6 +103,10 @@ export function createWorkbenchActionController({
             await runVisibleOperation('正在拉取嵌入向量模型...', () => fetchVectorEmbeddingModels(), '嵌入模型列表已更新');
         } else if (action === 'vector-fetch-query-models') {
             await runVisibleOperation('正在拉取查询改写模型...', () => fetchVectorQueryModels(), '查询模型列表已更新');
+        } else if (action === 'vector-fetch-rerank-models') {
+            await runVisibleOperation('正在拉取精排重排模型...', () => fetchVectorRerankModels(), '精排模型列表已更新');
+        } else if (action === 'vector-test-rerank') {
+            await runVisibleOperation('正在验证精排接口...', () => testRerankConnection(), '精排接口验证通过');
         } else if (action === 'vector-clear') {
             clearVectorMemoryIndex();
         } else if (action === 'enable-send-trim') {

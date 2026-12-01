@@ -1,6 +1,6 @@
 const labels = {
     rewrite: '查询改写', story: '单独摘要／补写', stage: '阶段总结', epic: '多次总结',
-    facts: '整理事实', embedding: 'Embedding',
+    facts: '整理事实', embedding: 'Embedding', rerank: '向量精排',
 };
 
 export function createRequestCounts() {

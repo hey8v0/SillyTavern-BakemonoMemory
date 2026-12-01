@@ -818,6 +818,31 @@
                 <label class="bk-sum-field"><span>改写提示词</span><textarea id="bakemono-memory-vector-query-prompt" rows="4" spellcheck="false"></textarea></label>
               </div>
               <label class="bk-sum-field"><span>重点关键词（逗号或换行分隔，命中会加分）</span><textarea id="bakemono-memory-vector-keywords" rows="2" spellcheck="false" placeholder="例如：戒指, 地下室"></textarea></label>
+              <label class="bk-vec-row"><span>候选精排</span>
+                <select id="bakemono-memory-vector-rerank-mode">
+                  <option value="hybrid">本地混合精排（不花钱：语义 + 词项 + 场景因果）</option>
+                  <option value="api">模型重排接口（/v1/rerank，每次召回 +1 次请求）</option>
+                </select>
+              </label>
+              <div class="bk-vec-group" data-bk-vec-when="rerank-api">
+                <label class="bk-sum-field"><span>精排接口地址</span><input id="bakemono-memory-vector-rerank-base-url" type="text" placeholder="留空就用嵌入接口的地址"></label>
+                <div class="bk-sum-field">
+                  <label for="bakemono-memory-vector-rerank-model">精排模型</label>
+                  <div class="bakemono-memory-model-picker">
+                    <input id="bakemono-memory-vector-rerank-model" type="text" autocomplete="off" placeholder="例如 BAAI/bge-reranker-v2-m3">
+                    <span class="bakemono-memory-model-select is-empty">
+                      <select data-model-input="bakemono-memory-vector-rerank-model" aria-label="选择精排模型" title="请先拉取模型" disabled><option value="">请先拉取模型</option></select>
+                      <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+                    </span>
+                  </div>
+                </div>
+                <label class="bk-sum-field"><span>精排密钥</span><input id="bakemono-memory-vector-rerank-api-key" type="password" autocomplete="off" placeholder="留空就用嵌入接口的密钥"></label>
+                <p class="bk-tbl-set-note">对初筛候选再做一次交叉精排；接口超时或报错时自动回退本地混合精排，不卡正常回复。</p>
+                <div class="bk-tbl-set-actions">
+                  <button type="button" class="bk-sum-link" data-bakemono-action="vector-fetch-rerank-models">拉取精排模型</button>
+                  <button type="button" class="bk-sum-link" data-bakemono-action="vector-test-rerank" title="发送两条固定短句验证 /v1/rerank，不会发送聊天正文">测试精排接口</button>
+                </div>
+              </div>
             </div>
           </details>
 
@@ -882,6 +907,7 @@
               <label class="bk-vec-row"><span>AI 回复满几楼才开始召回<small>0 表示马上</small></span><input id="bakemono-memory-vector-start-after-ai" type="number" min="0" step="1"></label>
               <label class="bk-vec-row"><span>最近几楼不用召回</span><input id="bakemono-memory-vector-context-window" type="number" min="0" step="1"></label>
               <label class="bk-tbl-switch"><span class="bk-tbl-switch-copy">能找的都在最近几楼里时，这一轮不召回</span><input type="checkbox" id="bakemono-memory-vector-skip-context" role="switch"><span class="bk-tbl-toggle" aria-hidden="true"></span></label>
+              <label class="bk-tbl-switch"><span class="bk-tbl-switch-copy">简短寒暄或纯承接发言时，这一轮不召回</span><input type="checkbox" id="bakemono-memory-vector-recall-gate" role="switch"><span class="bk-tbl-toggle" aria-hidden="true"></span></label>
               <label class="bk-vec-row"><span>保险上限（字）<small>放不下就整条不带</small></span><input id="bakemono-memory-vector-safety-chars" type="number" min="1000" step="500"></label>
               <label class="bk-sum-field"><span>向量设置预设</span><select id="bakemono-memory-vector-preset-select"></select></label>
               <label class="bk-sum-field"><span>预设名称</span><input id="bakemono-memory-vector-preset-name" class="bakemono-memory-preset-name" type="text" placeholder="我的向量设置"></label>
@@ -1137,7 +1163,7 @@
             <button id="bakemono-memory-help-search-clear" type="button" class="bk-sum-link" hidden>清空</button>
           </label>
           <div id="bakemono-memory-help-list" class="bk-help-groups" aria-live="polite"></div>
-          <p class="bk-help-foot">v1.45.1 · 反馈问题时带上这个版本号</p>
+          <p class="bk-help-foot">v1.46.0 · 反馈问题时带上这个版本号</p>
         </div>
 
         <div data-bakemono-help-view="article" hidden>

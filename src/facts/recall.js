@@ -6,7 +6,7 @@
  * - factsRecallHints: keywords, floors from triggered cards and 1-hop entity bridges on deed callbacks, and guaranteed
  *   cards a line names or triggers that the visible chat does not.
  */
-import { cardMentions, cardTriggerHits } from './model.js';
+import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, cardTriggerHits } from './model.js';
 
 export function factsRecallKeywords(facts, text, { max = 8 } = {}) {
     const source = String(text || '');
@@ -60,6 +60,29 @@ function contentGrams(text, excludeTerms = []) {
 const floorsOf = card => card.floors?.length ? card.floors
     : [...new Set([...Object.values(card.asOf || {}), ...(card.timeline || []).map(item => item.floor)].filter(Number.isInteger))];
 
+// Causal links across cards: when a recalled floor touches an effect/event floor of a thread or card, recall can
+// expand 2-hop to pull in its causal origin floor(s) (e.g. #58 ambush → #12 swapped letter).
+export function buildCausalFloorLinks(facts) {
+    if (!facts?.settings?.enabled) return [];
+    const links = [];
+    for (const card of facts.cards || []) {
+        if (card.kind === 'note') continue;
+        const originFloors = cardCausalFloors(card);
+        if (!originFloors.length) continue;
+        const originSet = new Set(originFloors);
+        const effectFloors = [...new Set([...floorsOf(card), ...cardEffectFloors(card)])].filter(floor => !originSet.has(floor));
+        if (!effectFloors.length) continue;
+        links.push({
+            cardId: card.id,
+            name: card.name,
+            triggerFloors: effectFloors,
+            originFloors,
+            causeText: String(card.fields?.起因 || '').trim(),
+        });
+    }
+    return links;
+}
+
 // 1-hop bridge for indirect deed callbacks (“你父亲做过的事” → 沈砚.备注 mentions “父亲” & “抵押镇民” → 档案 shares “抵押/镇民” & floors).
 function bridgeDeedFloors(cards, terms, scopedPeople = []) {
     if (!terms.length) return { names: [], floors: [] };
@@ -95,27 +118,56 @@ export function factsRecallHints(facts, text, { maxKeywords = 8, maxFloors = 12,
     if (!facts?.settings?.enabled || !(source.trim() || String(line).trim())) return { keywords: [], floors: [], named: [] };
     const cards = (facts.cards || []).filter(card => card.kind !== 'note');
     const keywords = factsRecallKeywords(facts, source, { max: maxKeywords });
+    const causalLinks = buildCausalFloorLinks(facts);
+    const directCards = cards.filter(card => cardMentions(card, source) > 0 || cardTriggerHits(card, source) > 0);
+    // 2-hop entity + causal expansion: direct cards also surface their causal origin floors and linked participants/items.
+    const directCausalFloors = [...new Set(directCards.flatMap(card => cardCausalFloors(card)))].sort((a, b) => b - a);
+    for (const card of directCards) {
+        if (card.kind === 'thread') {
+            for (const other of cards) {
+                if (other === card || !['person', 'item', 'place'].includes(other.kind)) continue;
+                const threadText = [card.fields?.起因, card.fields?.结果, card.fields?.内容, card.fields?.参与者].filter(Boolean).join('\n');
+                if (cardMentions(other, threadText) > 0 && other.name.length >= 2 && keywords.length < Math.max(1, maxKeywords) && !keywords.includes(other.name)) {
+                    keywords.push(other.name);
+                }
+            }
+        }
+    }
     const named = !String(line).trim() ? [] : cards
         .filter(card => (cardMentions(card, line) > 0 || cardTriggerHits(card, line) > 0) && !cardMentions(card, visible))
-        .map(card => ({ name: card.name, floors: floorsOf(card) }))
+        .map(card => ({ name: card.name, floors: [...new Set([...floorsOf(card), ...cardCausalFloors(card)])] }))
         .filter(item => item.floors.length)
         .slice(0, Math.max(0, maxNamed));
-    const triggeredFloors = cards.filter(card => cardTriggerHits(card, source) > 0).flatMap(floorsOf);
+    const triggeredFloors = cards.filter(card => cardTriggerHits(card, source) > 0).flatMap(card => [...floorsOf(card), ...cardCausalFloors(card)]);
     const hasCallback = callbackCue.test(source), hasDeed = deedCue.test(source);
     if (!hasCallback && !hasDeed) {
-        const floors = [...new Set(triggeredFloors)].sort((a, b) => b - a).slice(0, maxFloors);
-        return { keywords, floors, named };
+        const floors = [...new Set([...triggeredFloors, ...directCausalFloors])].sort((a, b) => b - a).slice(0, maxFloors);
+        return {
+            keywords,
+            floors,
+            ...(directCausalFloors.length ? { causalFloors: directCausalFloors } : {}),
+            ...(causalLinks.length ? { causalLinks } : {}),
+            named,
+        };
     }
     const people = cards.filter(card => card.kind === 'person' && cardMentions(card, source) > 0);
     const bridge = hasDeed ? bridgeDeedFloors(cards, extractDeedTerms(source), people) : { names: [], floors: [] };
     for (const name of bridge.names) {
         if (keywords.length < Math.max(1, maxKeywords) && !keywords.includes(name)) keywords.push(name);
     }
-    const threadFloors = !hasCallback ? [] : [...new Set(cards.filter(card => card.kind === 'thread')
-        .filter(card => !people.length || people.some(person => cardMentions(person, [card.name, ...Object.values(card.fields)].join('\n')) > 0))
-        .flatMap(floorsOf))].sort((a, b) => b - a);
-    const floors = [...new Set([...triggeredFloors, ...bridge.floors, ...threadFloors])].slice(0, maxFloors);
-    return { keywords, floors, named };
+    const matchedThreads = !hasCallback ? [] : cards.filter(card => card.kind === 'thread')
+        .filter(card => !people.length || people.some(person => cardInvolvesPerson(person, card)));
+    const threadCausalFloors = [...new Set(matchedThreads.flatMap(card => cardCausalFloors(card)))];
+    const threadFloors = [...new Set(matchedThreads.flatMap(card => [...floorsOf(card), ...cardCausalFloors(card)]))].sort((a, b) => b - a);
+    const causalFloors = [...new Set([...directCausalFloors, ...threadCausalFloors])].sort((a, b) => b - a);
+    const floors = [...new Set([...triggeredFloors, ...directCausalFloors, ...bridge.floors, ...threadFloors])].slice(0, maxFloors);
+    return {
+        keywords,
+        floors,
+        ...(causalFloors.length ? { causalFloors } : {}),
+        ...(causalLinks.length ? { causalLinks } : {}),
+        named,
+    };
 }
 
 export function recallText(hits = [], { maxChars = 6000 } = {}) {

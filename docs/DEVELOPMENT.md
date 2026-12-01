@@ -4,7 +4,7 @@
 
 ## 1. 接手约定
 
-- 当前版本 **1.45.1**，分支 `main`，远端 `hey8v0/SillyTavern-BakemonoMemory`。先看 `git status` / `git log`，不要从旧对话推断现状。
+- 当前版本 **1.46.0**，分支 `main`，远端 `hey8v0/SillyTavern-BakemonoMemory`。先看 `git status` / `git log`，不要从旧对话推断现状。
 - 源码就在本仓库。任务工作区、酒馆安装目录都不是源码；不要默认同步本机酒馆、调用模型。
 - 不覆盖用户未提交的修改，不强推。提交与推送以当次授权为准。
 - **用户的测试方式**：用户在手机上的酒馆里更新插件来实测，所以每完成一批改动，经用户同意后发布一个小版本并推送（见第 8 节）。一次一批，便于定位问题。
@@ -47,7 +47,7 @@
 | 总结生成 | `features/summary-generation-ui.js`（卡片）、`summary-target-controller.js`（范围对话框）、`summary-generation-controller.js`（生成） |
 | 页面切换 | `ui/workbench-navigation.js`（切页滚回顶部、离开确认） |
 | 模型候选/选择 | `vector/provider-config.js`；`ui/model-picker.js` |
-| 剧情事实（卡片 + 整理） | `src/facts/`（model 纯逻辑、parser、prompt、injection）；`features/facts-controller.js`（阶段保存后入队、手动整理、结果写入、撤回）；`features/facts-ui.js`；设计见 `docs/FACT_CARDS_DESIGN.md` |
+| 剧情事实（卡片 + 整理） | `src/facts/`（model 纯逻辑、parser、prompt、injection、scene-frame 零请求当前场景帧、evidence 深度整理原文证据切片）；`features/facts-controller.js`（阶段保存后入队、手动整理、结果写入、撤回）；`features/facts-ui.js`；设计见 `docs/FACT_CARDS_DESIGN.md` |
 
 ## 5. 不能破坏的约定
 
