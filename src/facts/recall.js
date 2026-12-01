@@ -1,17 +1,21 @@
 /**
  * 剧情事实 and recall working together. Pure.
- * - factsRecallKeywords: the cards the recent conversation names, as every name they go by, for the vector and
- *   keyword recall to find older summaries that used another name (“小晚” now, “林晚” back then).
+ * - factsRecallKeywords: the cards the recent conversation names or triggers, as every name they go by, for vector and
+ *   keyword recall to find older summaries that used another name (“小晚” now, “林晚” back then; “城门盘查” → “青石镇封锁”).
  * - recallText: what the recalled hits say, so the facts injection can bring the cards they name.
- * - factsRecallHints: the same names, the floors a line that reaches back may mean, and the cards a line names that
- *   the visible chat does not, whose floors recall brings whatever the similarity says.
+ * - factsRecallHints: keywords, floors from triggered cards and 1-hop entity bridges on deed callbacks, and guaranteed
+ *   cards a line names or triggers that the visible chat does not.
  */
-import { cardMentions } from './model.js';
+import { cardMentions, cardTriggerHits } from './model.js';
 
 export function factsRecallKeywords(facts, text, { max = 8 } = {}) {
     const source = String(text || '');
     if (!facts?.settings?.enabled || !source.trim()) return [];
-    const named = (facts.cards || []).filter(card => card.kind !== 'note' && cardMentions(card, source) > 0);
+    const cards = (facts.cards || []).filter(card => card.kind !== 'note');
+    const named = [
+        ...cards.filter(card => cardMentions(card, source) > 0),
+        ...cards.filter(card => cardMentions(card, source) === 0 && cardTriggerHits(card, source) > 0),
+    ];
     const names = [];
     for (const card of named) {
         for (const name of [card.name, ...card.aliases]) {
@@ -24,28 +28,93 @@ export function factsRecallKeywords(facts, text, { max = 8 } = {}) {
 
 // A line that reaches back without naming what it means: “那天晚上你答应过我的事”, “还记得吗”.
 const callbackCue = /答应|约定|承诺|发誓|说好|保证过|许诺|还记得|记不记得|记得吗|那天|那晚|那夜|那次|那一次|当初|当年|上次|上回|以前你|那时候/;
+// A line that reaches back to someone's past deed or secret without naming the event or artifact (“你父亲做过的事”).
+const deedCue = /做过的事|干过的事|经手|犯下的|瞒着|隐瞒/;
+const deedNoise = /做过的事|干过的事|经手|犯下的|瞒着|隐瞒|我不怪你|不怪你|我们|你们|他们|她们|自己|什么|怎么|为什么|事情|的事/g;
+const bridgeStopGrams = new Set(['已经', '没有', '自己', '现在', '以前', '之后', '之前', '一起', '知道', '地方', '东西', '时候', '北方', '南边', '留下']);
+
+function extractDeedTerms(source) {
+    const stripped = String(source || '').replace(deedNoise, ' ').replace(/[^\p{Script=Han}a-zA-Z0-9]+/gu, ' ');
+    const terms = [];
+    for (const chunk of stripped.split(/\s+/).filter(Boolean)) {
+        const clean = chunk.replace(/^[你我他她它的了在和与把被让对跟向从到]+|[你我他她它的了啊吗呢吧呀]+$/g, '');
+        if (clean.length >= 2 && clean.length <= 6 && !terms.includes(clean)) terms.push(clean);
+    }
+    return terms;
+}
+
+function contentGrams(text, excludeTerms = []) {
+    const out = new Set();
+    let cleaned = String(text || '');
+    for (const term of excludeTerms) cleaned = cleaned.replaceAll(term, ' ');
+    for (const run of cleaned.match(/\p{Script=Han}{2,}/gu) || []) {
+        for (let i = 0; i <= run.length - 2; i++) {
+            const gram = run.slice(i, i + 2);
+            if (!bridgeStopGrams.has(gram)) out.add(gram);
+        }
+    }
+    return out;
+}
 
 // The floors a card's story is on; cards from before floors were kept go by the floors of their changes.
 const floorsOf = card => card.floors?.length ? card.floors
     : [...new Set([...Object.values(card.asOf || {}), ...(card.timeline || []).map(item => item.floor)].filter(Number.isInteger))];
 
-// Recall hints from the cards: every name of the cards the line mentions (keywords), and, when the line reaches
-// back without naming its subject, the floors where the promises and threads were told (floors). Threads of the
-// people the line names come first; with no name, every thread, closed ones too (a kept promise is still a memory).
-// `line` is what the user just wrote and `visible` the rest of the chat the model can see: a card the line names and
-// the visible chat does not is someone being reached back for (named), not someone who is simply around.
+// 1-hop bridge for indirect deed callbacks (“你父亲做过的事” → 沈砚.备注 mentions “父亲” & “抵押镇民” → 档案 shares “抵押/镇民” & floors).
+function bridgeDeedFloors(cards, terms, scopedPeople = []) {
+    if (!terms.length) return { names: [], floors: [] };
+    const peoplePool = scopedPeople.length ? scopedPeople : cards.filter(card => card.kind === 'person');
+    const artifacts = cards.filter(card => ['item', 'thread', 'rule'].includes(card.kind));
+    const names = [], floors = [];
+    for (const person of peoplePool) {
+        // Focus on notes/state where deeds/secrets live, skipping plain possession phrases like “父亲留下的…”.
+        const matchedValues = [person.fields?.备注, person.fields?.处境, person.fields?.目标]
+            .filter(val => val && terms.some(term => val.includes(term) && !val.includes(`${term}留下`)));
+        if (!matchedValues.length) continue;
+        const pGrams = contentGrams(matchedValues.join(' '), terms);
+        if (!pGrams.size) continue;
+        const pFloors = new Set(floorsOf(person));
+        for (const artifact of artifacts) {
+            const aText = [artifact.name, ...(artifact.aliases || []), ...(artifact.triggers || []), ...Object.values(artifact.fields || {})].join(' ');
+            const aGrams = contentGrams(aText, terms);
+            let overlap = 0;
+            for (const gram of pGrams) if (aGrams.has(gram)) overlap += 1;
+            if (!overlap) continue;
+            const aFloors = floorsOf(artifact);
+            const shared = pFloors.size ? aFloors.filter(floor => pFloors.has(floor)) : aFloors;
+            if (!shared.length) continue;
+            if (artifact.name.length >= 2 && !names.includes(artifact.name)) names.push(artifact.name);
+            floors.push(...shared);
+        }
+    }
+    return { names, floors: [...new Set(floors)].sort((a, b) => b - a) };
+}
+
 export function factsRecallHints(facts, text, { maxKeywords = 8, maxFloors = 12, line = '', visible = '', maxNamed = 3 } = {}) {
     const source = String(text || '');
     if (!facts?.settings?.enabled || !(source.trim() || String(line).trim())) return { keywords: [], floors: [], named: [] };
+    const cards = (facts.cards || []).filter(card => card.kind !== 'note');
     const keywords = factsRecallKeywords(facts, source, { max: maxKeywords });
-    const cards = facts.cards || [];
-    const named = !String(line).trim() ? [] : cards.filter(card => card.kind !== 'note' && cardMentions(card, line) > 0 && !cardMentions(card, visible))
-        .map(card => ({ name: card.name, floors: floorsOf(card) })).filter(item => item.floors.length).slice(0, Math.max(0, maxNamed));
-    if (!callbackCue.test(source)) return { keywords, floors: [], named };
+    const named = !String(line).trim() ? [] : cards
+        .filter(card => (cardMentions(card, line) > 0 || cardTriggerHits(card, line) > 0) && !cardMentions(card, visible))
+        .map(card => ({ name: card.name, floors: floorsOf(card) }))
+        .filter(item => item.floors.length)
+        .slice(0, Math.max(0, maxNamed));
+    const triggeredFloors = cards.filter(card => cardTriggerHits(card, source) > 0).flatMap(floorsOf);
+    const hasCallback = callbackCue.test(source), hasDeed = deedCue.test(source);
+    if (!hasCallback && !hasDeed) {
+        const floors = [...new Set(triggeredFloors)].sort((a, b) => b - a).slice(0, maxFloors);
+        return { keywords, floors, named };
+    }
     const people = cards.filter(card => card.kind === 'person' && cardMentions(card, source) > 0);
-    const threads = cards.filter(card => card.kind === 'thread')
-        .filter(card => !people.length || people.some(person => cardMentions(person, [card.name, ...Object.values(card.fields)].join('\n')) > 0));
-    const floors = [...new Set(threads.flatMap(floorsOf))].sort((a, b) => b - a).slice(0, maxFloors);
+    const bridge = hasDeed ? bridgeDeedFloors(cards, extractDeedTerms(source), people) : { names: [], floors: [] };
+    for (const name of bridge.names) {
+        if (keywords.length < Math.max(1, maxKeywords) && !keywords.includes(name)) keywords.push(name);
+    }
+    const threadFloors = !hasCallback ? [] : [...new Set(cards.filter(card => card.kind === 'thread')
+        .filter(card => !people.length || people.some(person => cardMentions(person, [card.name, ...Object.values(card.fields)].join('\n')) > 0))
+        .flatMap(floorsOf))].sort((a, b) => b - a);
+    const floors = [...new Set([...triggeredFloors, ...bridge.floors, ...threadFloors])].slice(0, maxFloors);
     return { keywords, floors, named };
 }
 

@@ -15,7 +15,7 @@ export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请
 - 字段写 null 表示已失效或清空（目标达成/放弃、物品丢失、离开某地），勿用空串清空；目标换了直接写新目标，旧值自动记进“经过”，不用自写“曾经”。“经过”仅供参考，不要改回。
 - 现状字段（处境、目标、持有、持有者、当前关系、状态）只写明确事实。角色说法或猜测写进备注并标【声称】【猜测】【某某认为】，推翻后改标【已推翻】；仅部分人知晓的隐情也进备注并标【只有某某知道】或【秘密】。
 - 材料与现状矛盾且难辨真假时，不改字段，写进 conflicts：{"name":"卡名","field":"字段","says":"材料说法"}。
-- 按名字对应已有卡；换称呼写进 aliases。早期代称/马甲确认与同类型卡是同一对象时，写进 "merge":[{"into":"保留名","from":"旧卡名"}]；同名不同类分建两卡，拿不准是否同一人写进 conflicts（field 填“身份”）。
+- 按名字对应已有卡；换称呼写进 aliases。名字不常直呼的设定、线索、物品可加 "triggers":["场景词"]（2–4 个聊到时应想起它的词，非别名）。早期代称/马甲确认与同类型卡是同一对象时，写进 "merge":[{"into":"保留名","from":"旧卡名"}]；同名不同类分建两卡，拿不准是否同一人写进 conflicts（field 填“身份”）。
 - 死亡、了结、永久离场写进 retired；已结束的卡被提到只补字段，仅明确复活、归来或重启才写进 revived。便签（note）只读勿改。
 - 伏笔、约定、任务记为 thread 卡（状态：未了/已了/失效），了结时改状态勿删。
 - reflection 各一两句，没变留空：mainline 主线，arcs 人物弧线，tensions 关键信息差（已揭开写 null）；推测标【推测】。
@@ -49,7 +49,7 @@ export const factsSystemPrompt = '你是剧情剪辑台的事实整理器。只�
 // Every default this prompt has had (hash:length of the text), the current one included. A chat or a saved configuration
 // keeps the text of its day; that is not a choice anyone made, so it reads as the current default and rule changes
 // reach it. A changed default goes on this list (tests/facts-request.test.mjs checks); the saved text is not rewritten.
-const stockFactsPrompts = new Set(['2de50b63:1325', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677']);
+const stockFactsPrompts = new Set(['02c88bcf:1382', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677']);
 const promptKey = value => { const source = String(value || '').replace(/\r\n/g, '\n').trim(); return `${getHash(source)}:${source.length}`; };
 export const isStockFactsPrompt = value => stockFactsPrompts.has(promptKey(value));
 export const effectiveFactsPrompt = saved => !String(saved || '').trim() || isStockFactsPrompt(saved) ? defaultFactsPrompt : String(saved);
@@ -62,6 +62,7 @@ export function describeFactFields() {
 export function cardForPrompt(card) {
     const result = { kind: card.kind, name: card.name };
     if (card.aliases.length) result.aliases = card.aliases;
+    if (card.triggers?.length) result.triggers = card.triggers;
     result.fields = Object.fromEntries(factFields[card.kind].filter(key => card.fields[key]).map(key => [key, card.fields[key]]));
     if (card.userFields.length) result['用户填写'] = card.userFields;
     if (card.status === 'retired') result['已结束'] = true;

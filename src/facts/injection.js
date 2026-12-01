@@ -9,7 +9,7 @@
  * When the budget runs out, the least relevant cards step down one rung at a time (one line → name only → left out),
  * the scene last. A card is never cut in the middle.
  */
-import { cardInvolvesPerson, cardMentions, clip, describeCard, factFields, factKindLabels, injectionBudget, isOpenThread, latestFloor, storyOrder } from './model.js';
+import { cardInvolvesPerson, cardMentions, cardTriggerHits, clip, describeCard, factFields, factKindLabels, injectionBudget, isOpenThread, latestFloor, storyOrder } from './model.js';
 
 // The section goes near the latest message as a block of its own (it changes from round to round, and whatever follows
 // a changed block in a prompt cannot be cached), so it says what it is.
@@ -114,6 +114,7 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         if (card.kind === 'note') { if (card.status === 'active' && card.fields.内容) add(card, 'note', 'full', 1e7); continue; }
         const active = card.status === 'active';
         const inScene = cardMentions(card, scene), around = cardMentions(card, wide);
+        const trigScene = active ? cardTriggerHits(card, scene) : 0, trigWide = active ? cardTriggerHits(card, wide) : 0;
         if (active && card.pinned) add(card, 'scene', 'full', 1e6 + inScene);
         if (inScene) add(card, 'scene', 'full', (active ? 1e5 : 5e4) + inScene * 10 + around);
         if (active && card.kind === 'relationship') {
@@ -121,9 +122,11 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
             if (parties >= 2) add(card, 'scene', 'full', 9e4 + parties);
             else if (parties === 1) add(card, 'related', 'short', 3e4);
         }
+        if (!inScene && trigScene) add(card, 'related', 'short', 4.5e4 + trigScene * 5);
         if (isOpenThread(card) && scenePeople.some(person => involves(person, card))) add(card, 'related', 'short', 2e4 + around);
         if (card.kind === 'thread' && (card.floors || []).some(floor => recalledFloors.has(floor))) add(card, 'related', 'short', 1.1e4 + around);
         if (around) add(card, 'related', 'short', (active ? 1e4 : 5e3) + around);
+        else if (trigWide) add(card, 'related', 'short', 8e3 + trigWide);
     }
     const ordered = [...entries.values()].sort((a, b) => b.priority - a.priority);
     const shownThreads = new Set(ordered.filter(entry => entry.card.kind === 'thread').map(entry => entry.card.id));

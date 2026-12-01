@@ -1,4 +1,4 @@
-import { applyFactsUpdate, cardMentions, createCard, injectionBudget as budgetFor, editCard, mergeCards, normalizeFacts, pruneIntegrated, removeCard, resolveConflict as settleConflict, seedTimelines, undoFactsUpdate } from '../facts/model.js';
+import { applyFactsUpdate, cardMentions, cardTriggerHits, createCard, injectionBudget as budgetFor, editCard, mergeCards, normalizeFacts, pruneIntegrated, removeCard, resolveConflict as settleConflict, seedTimelines, undoFactsUpdate } from '../facts/model.js';
 import { parseFactCards } from '../facts/parser.js';
 import { summarizeFactsChanges } from '../facts/diff.js';
 import { buildLegacyImport, importCards } from '../facts/migration.js';
@@ -189,12 +189,12 @@ export function createFactsController({
         return applyFactsUpdate(copy, parsed, { trigger: 'review', floorFrom, floorTo, taskId, sources, now: now() }) || { changes: [], warnings: [], reflectionAfter: null, floorTo, sources };
     }
 
-    // The floors of a result's material that mention a card, read from the summaries themselves.
+    // The floors of a result's material that mention or trigger a card, read from the summaries themselves.
     function mentionFloorsFor(state, sources = []) {
         const byHash = new Map(summaryEntries(state).map(entry => [entry.item.hash, entry]));
         const texts = sources.map(source => ({ floor: source.floorEnd, text: getBlockPlainText(byHash.get(source.hash)?.item.content || '') }))
             .filter(item => Number.isInteger(item.floor) && item.text);
-        return card => texts.filter(item => cardMentions(card, item.text) > 0).map(item => item.floor);
+        return card => texts.filter(item => cardMentions(card, item.text) > 0 || cardTriggerHits(card, item.text) > 0).map(item => item.floor);
     }
 
     // Whether the summaries a result was made from are still there at the text that was read. A held result whose

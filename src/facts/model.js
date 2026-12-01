@@ -92,6 +92,21 @@ export function normalizeFactSettings(value) {
         injectDepth: Number.isFinite(depth) ? Math.max(0, Math.min(999, Math.round(depth))) : defaults.injectDepth };
 }
 
+export const triggerCap = 8;
+export function normalizeTriggers(values, name = '', aliases = []) {
+    const taken = new Set([name, ...(Array.isArray(aliases) ? aliases : [])].map(normalizeName).filter(Boolean));
+    const out = [];
+    for (const raw of Array.isArray(values) ? values : []) {
+        const item = text(raw, 40);
+        const key = normalizeName(item);
+        if (!item || item.length < 2 || !key || taken.has(key)) continue;
+        taken.add(key);
+        out.push(item);
+        if (out.length >= triggerCap) break;
+    }
+    return out;
+}
+
 export function normalizeCard(value, index = 0) {
     if (!value || typeof value !== 'object') return null;
     const kind = factKinds.includes(value.kind) ? value.kind : null;
@@ -99,10 +114,14 @@ export function normalizeCard(value, index = 0) {
     if (!kind || !name) return null;
     const fields = {};
     for (const key of factFields[kind]) fields[key] = text(value.fields?.[key]);
+    const aliases = [...new Set((Array.isArray(value.aliases) ? value.aliases : []).map(alias => text(alias, 200)).filter(alias => alias && normalizeName(alias) !== normalizeName(name)))];
     return {
         id: typeof value.id === 'string' && value.id ? value.id : `fact-${getHash(`${kind}|${name}|${index}`)}`,
         kind, name,
-        aliases: [...new Set((Array.isArray(value.aliases) ? value.aliases : []).map(alias => text(alias, 200)).filter(alias => alias && normalizeName(alias) !== normalizeName(name)))],
+        aliases,
+        // Scene trigger cues (distinct from aliases: they wake up the card for injection/recall without merging by name).
+        triggers: kind === 'note' ? [] : normalizeTriggers(value.triggers, name, aliases),
+        triggersBy: value.triggersBy === 'user' ? 'user' : 'facts',
         fields,
         status: value.status === 'retired' ? 'retired' : 'active',
         // Who set the status last: a status the user set is not changed by 整理 (it becomes a conflict instead).
@@ -316,14 +335,19 @@ export function cardMentions(card, textValue) {
     const source = String(textValue || '').toLowerCase();
     return [card.name, ...card.aliases].reduce((sum, name) => sum + occurrences(source, String(name).toLowerCase()), 0);
 }
+export function cardTriggerHits(card, textValue) {
+    if (!card?.triggers?.length) return 0;
+    const source = String(textValue || '').toLowerCase();
+    return card.triggers.reduce((sum, cue) => sum + occurrences(source, String(cue).toLowerCase()), 0);
+}
 export const cardInvolvesPerson = (person, card) => cardMentions(person, [card.name, ...(card.aliases || []), ...Object.values(card.fields || {})].join('\n')) > 0;
 
-// Cards to send or inject for a piece of text: the ones it names, pinned ones, and open 线索. Notes are the
+// Cards to send or inject for a piece of text: the ones it names (or triggers), pinned ones, and open 线索. Notes are the
 // user's own guidance and come along too. A card that ended (a death, a closed 约定) comes only when the text
-// names it. Ordered by how often the text names them. `namedOnly`: just the ones it names (a 整理 request).
+// names it. Ordered by how often the text names them. `namedOnly`: just the ones it names or triggers (a 整理 request).
 export function selectRelevantCards(cards, textValue, { max = 40, includeNotes = true, namedOnly = false } = {}) {
     const scored = cards.map(card => ({ card,
-        score: cardMentions(card, textValue) + (namedOnly || card.status !== 'active' ? 0
+        score: cardMentions(card, textValue) + (card.status === 'active' ? cardTriggerHits(card, textValue) * 0.5 : 0) + (namedOnly || card.status !== 'active' ? 0
             : (card.pinned ? 1000 : 0) + (isOpenThread(card) ? 100 : 0) + (includeNotes && card.kind === 'note' ? 500 : 0)) }));
     return scored.filter(item => item.score > 0).sort((a, b) => b.score - a.score).slice(0, Math.max(1, max)).map(item => item.card);
 }
@@ -406,7 +430,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         if (!card) {
             for (const [key, value] of Object.entries(added)) fields[key] = appendText(fields[key], value);
             if (!Object.keys(fields).length) { warnings.push(`「${name}」没有任何内容，已跳过`); return; }
-            card = normalizeCard({ id: `fact-${getHash(`${kind}|${name}|${now}|${index}`)}`, kind, name, aliases, fields, updatedAt: now, sourceStage: stageHash }, index);
+            card = normalizeCard({ id: `fact-${getHash(`${kind}|${name}|${now}|${index}`)}`, kind, name, aliases, triggers: incoming.triggers, fields, updatedAt: now, sourceStage: stageHash }, index);
             markState(card, transitionFields(kind).filter(key => card.fields[key]));
             facts.cards.push(card);
             touched.add(card.id);
@@ -414,7 +438,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
             return;
         }
         const before = { ...card.fields }, kept = [];
-        const metaBefore = { updatedAt: card.updatedAt, updatedBy: card.updatedBy, sourceStage: card.sourceStage, aliases: [...card.aliases], asOf: { ...(card.asOf || {}) }, statusBy: card.statusBy };
+        const metaBefore = { updatedAt: card.updatedAt, updatedBy: card.updatedBy, sourceStage: card.sourceStage, aliases: [...card.aliases], triggers: [...(card.triggers || [])], triggersBy: card.triggersBy || 'facts', asOf: { ...(card.asOf || {}) }, statusBy: card.statusBy };
         const after = { ...card.fields };
         const stateKeys = transitionFields(card.kind);
         const stale = (key, value) => {
@@ -444,12 +468,26 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         }
         // A new spelling the model led with becomes an alias; the recorded name stays the name.
         const newAliases = [...new Set([name, ...aliases])].filter(alias => !cardMatchesName(card, alias));
-        const changed = Object.keys(after).some(key => after[key] !== before[key]) || newAliases.length;
+        const allAliases = [...new Set([...card.aliases, ...newAliases])];
+        let nextTriggers = card.triggers || [];
+        let triggersChanged = false;
+        if (Array.isArray(incoming.triggers)) {
+            if (!overrideUser && card.triggersBy === 'user') kept.push('触发词');
+            else {
+                nextTriggers = normalizeTriggers(incoming.triggers, card.name, allAliases);
+                triggersChanged = JSON.stringify(nextTriggers) !== JSON.stringify(card.triggers || []);
+            }
+        } else if (newAliases.length && card.triggers?.length) {
+            nextTriggers = normalizeTriggers(card.triggers, card.name, allAliases);
+            triggersChanged = JSON.stringify(nextTriggers) !== JSON.stringify(card.triggers || []);
+        }
+        const changed = Object.keys(after).some(key => after[key] !== before[key]) || newAliases.length || triggersChanged;
         if (!changed) return;
         const moved = Object.keys(after).filter(key => after[key] !== before[key]);
         const compacted = moved.filter(key => after[key] && pastLimit(card.kind, key, before[key]) && !pastLimit(card.kind, key, after[key]));
         card.fields = after;
-        card.aliases = [...new Set([...card.aliases, ...newAliases])];
+        card.aliases = allAliases;
+        if (triggersChanged) card.triggers = nextTriggers;
         markState(card, stateKeys.filter(key => moved.includes(key) && !compacted.includes(key)));
         card.updatedAt = now;
         card.updatedBy = trigger === 'user' ? 'user' : 'facts';
@@ -476,7 +514,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         let change = changes.find(item => item.cardId === keep.id);
         if (!change) {
             change = { cardId: keep.id, kind: keep.kind, name: keep.name, created: false, before: {}, after: {}, statusBefore: keep.status, statusAfter: keep.status, kept: [],
-                metaBefore: { updatedAt: keep.updatedAt, updatedBy: keep.updatedBy, sourceStage: keep.sourceStage, aliases: [...keep.aliases], asOf: { ...(keep.asOf || {}) }, statusBy: keep.statusBy, floors: [...(keep.floors || [])] } };
+                metaBefore: { updatedAt: keep.updatedAt, updatedBy: keep.updatedBy, sourceStage: keep.sourceStage, aliases: [...keep.aliases], triggers: [...(keep.triggers || [])], triggersBy: keep.triggersBy || 'facts', asOf: { ...(keep.asOf || {}) }, statusBy: keep.statusBy, floors: [...(keep.floors || [])] } };
             changes.push(change);
         } else if (change.metaBefore && !change.metaBefore.floors) change.metaBefore.floors = [...(keep.floors || [])];
         const note = noteFieldOf[keep.kind];
@@ -492,6 +530,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
             }
         }
         keep.aliases = [...new Set([...keep.aliases, remove.name, ...remove.aliases])].filter(alias => normalizeName(alias) !== normalizeName(keep.name));
+        keep.triggers = normalizeTriggers([...(keep.triggers || []), ...(remove.triggers || [])], keep.name, keep.aliases);
         keep.floors = floorList([...(keep.floors || []), ...(remove.floors || [])]);
         keep.pinned = keep.pinned || remove.pinned;
         keep.updatedAt = now;
@@ -581,7 +620,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         recordChangeTransitions(card, change, { floor: Number.isInteger(floorTo) ? floorTo : null, at: now, entryId, floors });
         // The undo record keeps only what this change moved (aliases, state floors, who set the status, stage).
         const meta = change.metaBefore;
-        if (meta) for (const key of ['aliases', 'asOf', 'statusBy', 'sourceStage', 'floors']) if (JSON.stringify(meta[key] ?? null) === JSON.stringify(card[key] ?? null)) delete meta[key];
+        if (meta) for (const key of ['aliases', 'triggers', 'triggersBy', 'asOf', 'statusBy', 'sourceStage', 'floors']) if (JSON.stringify(meta[key] ?? null) === JSON.stringify(card[key] ?? null)) delete meta[key];
     }
     const entry = { id: entryId, at: now, trigger, stageHash, taskId, changes,
         floorBefore, floorFrom: from, floorTo: Number.isInteger(floorTo) ? floorTo : null, sources: read, conflicts: conflictIds,
@@ -613,7 +652,7 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
             card.fields[key] = before;
         }
         card.status = change.statusBefore || card.status;
-        if (change.metaBefore && !editedSince) Object.assign(card, change.metaBefore, { ...(change.metaBefore.aliases ? { aliases: [...change.metaBefore.aliases] } : {}), ...(change.metaBefore.asOf ? { asOf: { ...change.metaBefore.asOf } } : {}), ...(change.metaBefore.floors ? { floors: [...change.metaBefore.floors] } : {}) });
+        if (change.metaBefore && !editedSince) Object.assign(card, change.metaBefore, { ...(change.metaBefore.aliases ? { aliases: [...change.metaBefore.aliases] } : {}), ...(change.metaBefore.triggers ? { triggers: [...change.metaBefore.triggers] } : {}), ...(change.metaBefore.asOf ? { asOf: { ...change.metaBefore.asOf } } : {}), ...(change.metaBefore.floors ? { floors: [...change.metaBefore.floors] } : {}) });
         else if (!editedSince) card.updatedAt = now;
         else if (change.metaBefore?.asOf) card.asOf = { ...change.metaBefore.asOf };
         if (!change.metaBefore?.floors && (change.floorsAdded || change.floorsDropped)) card.floors = floorList([...(card.floors || []).filter(floor => !(change.floorsAdded || []).includes(floor)), ...(change.floorsDropped || [])]);
@@ -655,12 +694,16 @@ export function resolveConflict(facts, conflictId, choice, now = new Date().toIS
 }
 
 // A user edit of one card: fields are the new values; a changed field is protected from later 整理.
-export function editCard(facts, cardId, { name, aliases, fields = {}, status, pinned } = {}, now = new Date().toISOString()) {
+export function editCard(facts, cardId, { name, aliases, triggers, fields = {}, status, pinned } = {}, now = new Date().toISOString()) {
     const card = facts.cards.find(item => item.id === cardId);
     if (!card) return null;
     const before = { ...card.fields }, statusBefore = card.status;
     if (typeof name === 'string' && text(name, 200)) card.name = text(name, 200);
     if (Array.isArray(aliases)) card.aliases = [...new Set(aliases.map(alias => text(alias, 200)).filter(alias => alias && normalizeName(alias) !== normalizeName(card.name)))];
+    if (Array.isArray(triggers) && card.kind !== 'note') {
+        const next = normalizeTriggers(triggers, card.name, card.aliases);
+        if (JSON.stringify(next) !== JSON.stringify(card.triggers || [])) { card.triggers = next; card.triggersBy = 'user'; }
+    }
     for (const key of factFields[card.kind]) {
         if (!(key in fields)) continue;
         const value = text(fields[key]);
@@ -681,8 +724,8 @@ export function editCard(facts, cardId, { name, aliases, fields = {}, status, pi
     return card;
 }
 
-export function createCard(facts, { kind, name, aliases = [], fields = {}, pinned = false }, now = new Date().toISOString()) {
-    const card = normalizeCard({ kind, name, aliases, fields, pinned, updatedAt: now, updatedBy: 'user' }, facts.cards.length);
+export function createCard(facts, { kind, name, aliases = [], triggers = [], fields = {}, pinned = false }, now = new Date().toISOString()) {
+    const card = normalizeCard({ kind, name, aliases, triggers, triggersBy: triggers?.length ? 'user' : 'facts', fields, pinned, updatedAt: now, updatedBy: 'user' }, facts.cards.length);
     if (!card) return null;
     card.id = `fact-${getHash(`${kind}|${name}|${now}|${facts.cards.length}`)}`;
     card.userFields = Object.keys(card.fields).filter(key => card.fields[key]);
@@ -700,6 +743,7 @@ export function mergeCards(facts, keepId, removeId, now = new Date().toISOString
     const keep = facts.cards.find(card => card.id === keepId), remove = facts.cards.find(card => card.id === removeId);
     if (!keep || !remove || keep === remove || keep.kind !== remove.kind) return null;
     keep.aliases = [...new Set([...keep.aliases, remove.name, ...remove.aliases])].filter(alias => normalizeName(alias) !== normalizeName(keep.name));
+    keep.triggers = normalizeTriggers([...(keep.triggers || []), ...(remove.triggers || [])], keep.name, keep.aliases);
     for (const key of factFields[keep.kind]) if (!keep.fields[key] && remove.fields[key]) keep.fields[key] = remove.fields[key];
     keep.pinned = keep.pinned || remove.pinned;
     keep.updatedAt = now;

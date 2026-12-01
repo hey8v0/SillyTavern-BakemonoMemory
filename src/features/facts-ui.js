@@ -140,13 +140,14 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
     function matches(card, search) {
         const needle = search.trim().toLowerCase();
         if (!needle) return true;
-        return [card.name, ...card.aliases, ...Object.values(card.fields)].some(value => String(value || '').toLowerCase().includes(needle));
+        return [card.name, ...card.aliases, ...(card.triggers || []), ...Object.values(card.fields)].some(value => String(value || '').toLowerCase().includes(needle));
     }
 
     function renderEditForm(card) {
         return `<form class="rp-edit-form rp-facts-form" data-facts-form="edit" data-facts-card-id="${esc(card.id)}">
             <label class="rp-edit-field"><span>名字</span><input type="text" data-facts-name value="${esc(card.name)}"></label>
-            <label class="rp-edit-field"><span>别名 <small>用逗号分开</small></span><input type="text" data-facts-aliases value="${esc(card.aliases.join('、'))}"></label>
+            <label class="rp-edit-field"><span>别名 <small>同一个对象的其他称呼，用逗号分开</small></span><input type="text" data-facts-aliases value="${esc(card.aliases.join('、'))}"></label>
+            ${card.kind === 'note' ? '' : `<label class="rp-edit-field"><span>触发词 <small>聊到这些词时带出这张卡，用逗号分开</small></span><input type="text" data-facts-triggers value="${esc((card.triggers || []).join('、'))}"></label>`}
             ${factFields[card.kind].map(key => field(key, key, card.fields[key], { hint: factFieldHints[card.kind][key] })).join('')}
             <div class="rp-controls">${button('edit-save', '保存', '', true)}${button('edit-cancel', '取消')}</div></form>`;
     }
@@ -163,6 +164,7 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
     function renderAddForm(kind) {
         return `<form class="rp-edit-form rp-facts-form" data-facts-form="add" data-facts-kind="${esc(kind)}"><h3>新建${esc(factKindLabels[kind])}</h3>
             <label class="rp-edit-field"><span>名字</span><input type="text" data-facts-name placeholder="${kind === 'note' ? '便签标题' : '名字或称呼'}"></label>
+            ${kind === 'note' ? '' : '<label class="rp-edit-field"><span>触发词 <small>聊到这些词时带出这张卡，用逗号分开（可选）</small></span><input type="text" data-facts-triggers placeholder="如：城门、盘查、出镇"></label>'}
             ${factFields[kind].map(key => field(key, key, '', { hint: factFieldHints[kind][key] })).join('')}
             <div class="rp-controls">${button('add-save', '添加', '', true)}${button('add-cancel', '取消')}</div></form>`;
     }
@@ -182,7 +184,7 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
             body = `${fields.length ? `<dl class="rp-facts">${fields.map(key => `<dt>${esc(key)}</dt><dd>${esc(card.fields[key])}${card.userFields.includes(key) ? '<span class="rp-tag is-hint">你改过</span>' : ''}</dd>`).join('')}</dl>` : '<p class="rp-note">还没有内容</p>'}
                 ${past.length ? `<ol class="rp-past">${past.map(item => `<li><span class="rp-mono">${item.floor != null ? esc(floorNo(item.floor)) : '—'}</span>${esc(describeTransition(item))}${item.floors?.length ? `<small class="rp-tag is-hint">依据第 ${esc(item.floors.join('、'))} 楼</small>` : ''}</li>`).join('')}</ol>` : ''}
                 ${card.floors?.length ? `<p class="rp-note">摘要里提到它的楼层：${esc(card.floors.slice(-10).join('、'))}${card.floors.length > 10 ? ` 等 ${card.floors.length} 处` : ''}</p>` : ''}
-                <p class="rp-note">${card.aliases.length ? `别名 ${esc(card.aliases.join('、'))} · ` : ''}${esc(triggerLabel[card.updatedBy] || '整理')}于 ${esc(when(card.updatedAt) || '未知')}${retired ? ' · 已结束，只在被点名时注入' : card.pinned ? ' · 固定注入' : ''}</p>
+                <p class="rp-note">${card.aliases.length ? `别名 ${esc(card.aliases.join('、'))} · ` : ''}${card.triggers?.length ? `触发词 ${esc(card.triggers.join('、'))} · ` : ''}${esc(triggerLabel[card.updatedBy] || '整理')}于 ${esc(when(card.updatedAt) || '未知')}${retired ? ' · 已结束，只在被点名时注入' : card.pinned ? ' · 固定注入' : ''}</p>
                 <div class="rp-entry-actions">${link('edit', '编辑')}<button type="button" class="rp-more" data-facts-action="more" aria-label="更多操作">⋯</button></div>`;
         }
         const tags = [card.pinned ? '固定' : '', retired ? '已结束' : ''].filter(Boolean).join(' · ');
@@ -234,7 +236,9 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
         const fields = Object.fromEntries([...form.querySelectorAll('[data-facts-field]')].map(input => [input.dataset.factsField, input.value]));
         const name = form.querySelector('[data-facts-name]')?.value || '';
         const aliases = String(form.querySelector('[data-facts-aliases]')?.value || '').split(/[,，、\n]/).map(alias => alias.trim()).filter(Boolean);
-        return { name, aliases, fields };
+        const triggersInput = form.querySelector('[data-facts-triggers]');
+        const triggers = triggersInput ? String(triggersInput.value || '').split(/[,，、\n]/).map(cue => cue.trim()).filter(Boolean) : undefined;
+        return { name, aliases, ...(triggers !== undefined ? { triggers } : {}), fields };
     }
 
     // “⋯” on an open card: pin, end/restore, merge, delete (asked again inside the sheet).

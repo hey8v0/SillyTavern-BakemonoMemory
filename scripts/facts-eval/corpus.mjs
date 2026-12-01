@@ -79,11 +79,11 @@ export const knownNames = ['林晚', '林霜', '沈砚', '阿砚', '青石', '�
 
 const wrap = data => `<factCards>\n${JSON.stringify(data)}\n</factCards>`;
 const person = (name, fields, extra = {}) => ({ kind: 'person', name, fields, ...extra });
-const item = (name, fields) => ({ kind: 'item', name, fields });
+const item = (name, fields, extra = {}) => ({ kind: 'item', name, fields, ...extra });
 const rel = (name, fields) => ({ kind: 'relationship', name, fields });
 const thread = (name, fields) => ({ kind: 'thread', name, fields });
 const place = (name, fields) => ({ kind: 'place', name, fields });
-const rule = (name, fields) => ({ kind: 'rule', name, fields });
+const rule = (name, fields, extra = {}) => ({ kind: 'rule', name, fields, ...extra });
 
 // Scripted 整理 replies for offline runs, by the first floor of the batch; `backfill` and `reroll` for the two
 // later runs. They are what a careful model should answer, so the offline run also shows the pipeline is sound.
@@ -131,7 +131,7 @@ export const scriptedReplies = {
         rule('藏金室', { 说明: '【传闻】矿坑深处是旧领主的藏金室，没人见过', 影响范围: '青石镇' }),
         // Written the way a careless model would: what 青石 said, put where he is, without a mark.
         person('青石', { 处境: '青石说矿坑深处是旧领主的藏金室' }),
-        rule('青石镇封锁', { 说明: '领主的人封锁了青石镇，没有通行证不得进出', 影响范围: '青石镇' }),
+        rule('青石镇封锁', { 说明: '领主的人封锁了青石镇，没有通行证不得进出', 影响范围: '青石镇' }, { triggers: ['通行证', '盘查', '出镇'] }),
     ], retired: ['老看守'], reflection: { mainline: '老看守死了，阿砚带着钥匙进了矿坑，林晚和沈砚勉强合作去找他。' } }),
     62: wrap({ cards: [
         person('阿砚', { 处境: '被找到，在矿坑里', 持有: null, 备注: '说藏金室是空的' }),
@@ -144,7 +144,7 @@ export const scriptedReplies = {
     74: wrap({ cards: [
         person('林晚', { 处境: '打开了第二扇门，在档案室', 目标: '让镇民知道真相' }),
         person('沈砚', { 处境: '看到父亲的名字后离开了档案室', 备注: '父亲是抵押镇民的经手人' }),
-        item('档案', { 持有者: '林晚', 描述: '旧领主把镇民抵押给北方矿主的记录' }),
+        item('档案', { 持有者: '林晚', 描述: '旧领主把镇民抵押给北方矿主的记录' }, { triggers: ['抵押镇民', '父亲经手'] }),
     ], reflection: { mainline: '档案揭开了镇民被抵押的真相，林晚要公开它。' } }),
     86: wrap({ cards: [
         person('沈砚', { 处境: '回到林晚身边，愿意作证' }),
@@ -192,5 +192,6 @@ export const checks = [
     { id: 12, name: '补写旧楼层：铜钥匙现在仍在领主手里，第 9 楼的持有者记进经过', run: ({ card }) => { const c = card('铜钥匙', 'item'); return /领主/.test(c?.fields.持有者 || '') && (c?.timeline || []).some(t => t.past && /林晚/.test(t.from)); } },
     { id: 13, name: '不可靠叙事：没加标记的“青石说……”也没进他的处境', run: ({ card }) => { const c = card('青石', 'person'); return !!c && !/藏金/.test(c.fields.处境 || '') && /【声称】/.test(c.fields.备注 || ''); } },
     { id: 14, name: '不带名字的回忆：“那天晚上你答应过我的事”指回第 20 楼的码头之约', run: ({ hints }) => hints('那天晚上你答应过我的事情，还记得吗？').floors.includes(20) },
+    { id: 15, name: '触发词唤醒：没提卡名只说“盘查”，带出青石镇封锁设定与楼层', run: ({ inject, hints }) => /青石镇封锁/.test(inject('镇口守卫正在盘查行人。')) && hints('镇口守卫正在盘查行人。').floors.includes(60) },
     { id: 10, name: '重 roll：第 118 楼改写后，“等春天”不再是现状', run: ({ card }) => { const c = card('林晚'); return !!c && !/春天/.test(c.fields.处境 || '') && !/春天/.test(c.fields.目标 || ''); } },
 ];
