@@ -38,13 +38,14 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
         ];
         const settings = facts.settings;
         const cadence = !settings.enabled ? '没在记录。打开后，每攒够几条剧情摘要就把人物、关系、物品和线索整理成卡片'
-            : !settings.auto ? '自动整理已关，未归档的新摘要仍会实时跟进；需要时点“整理事实”或“深度整理”'
+            : !settings.auto ? '自动整理已关，卡片排在未整理内容之前；需要时点“整理事实”或“深度整理”'
             : `每攒够 ${settings.everySummaries} 条摘要自动整理${settings.idleMinutes ? ` · 空闲 ${settings.idleMinutes} 分钟补齐` : ''}${settings.deepAuto ? ' · 阶段后深度整理' : ''}${settings.review ? ' · 先进待确认' : ''}`;
         const countdown = pending && settings.enabled && settings.auto && pending < settings.everySummaries ? `再攒 <b>${settings.everySummaries - pending}</b> 条归入卡片` : '';
-        const liveHint = buffered && settings.enabled ? `<b>${buffered}</b> 条新摘要已实时缓冲` : '';
+        const posHint = pending && settings.enabled && settings.injectAutoDepth ? '置于未整理内容前' : '';
+        const hiddenHint = buffered && settings.enabled ? `补入 <b>${buffered}</b> 条隐藏楼层动态` : '';
         const right = queued ? (deepRunning ? '正在深度整理…' : '正在整理…')
             : held ? '整理结果等你确认'
-            : [liveHint, countdown].filter(Boolean).join(' · ');
+            : [posHint, hiddenHint, countdown].filter(Boolean).join(' · ');
         return `<section class="rp-slate"><div class="rp-slate-grid is-four">${cells.join('')}</div>
             <div class="rp-slate-foot"><span>${esc(cadence)}</span>${right ? `<span>${right}</span>` : ''}</div></section>`;
     }
@@ -101,14 +102,15 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
                 : numberRow('budgetChars', '每轮最多注入多少字', '中文大约一字一 token，最多 60,000', settings.budgetChars, 500, 60000)}`;
     }
 
-    // What the last round injected: which cards went in full, in one line, by name only, or not at all, plus live buffered summaries.
+    // What the last round injected: position, cards by tier, and any hidden-floor blind-spot fallback.
     function renderInjection(state) {
         const plan = controller.lastInjection?.(state);
         if (!plan || !(plan.full.length + plan.short.length + plan.named.length + plan.dropped.length + (plan.buffered || 0))) return '';
         const groups = [['完整', plan.full], ['一行', plan.short], ['只列名字', plan.named], ['没放进去', plan.dropped]].filter(([, list]) => list.length);
-        const counts = [...groups.map(([label, list]) => `${label} ${list.length}`), ...(plan.buffered ? [`近期动态 ${plan.buffered} 条`] : [])].join(' · ');
+        const depthLabel = !Number.isInteger(plan.depth) ? '' : plan.depth >= 999 ? '聊天最前' : plan.depth === 0 ? '最后面' : `倒数第 ${plan.depth} 条前`;
+        const counts = [...(depthLabel ? [depthLabel] : []), ...groups.map(([label, list]) => `${label} ${list.length}`), ...(plan.buffered ? [`隐藏动态 ${plan.buffered} 条`] : [])].join(' · ');
         return `<details class="rp-set-details" data-facts-injection><summary>这一轮注入<small>${esc(number(plan.used))} / ${esc(number(plan.budget))} 字 · ${esc(counts)}</small></summary>
-            <dl class="rp-facts">${groups.map(([label, list]) => `<dt>${esc(label)}</dt><dd>${esc(list.join('、'))}</dd>`).join('')}${plan.buffered ? `<dt>近期动态</dt><dd>已实时附带 ${plan.buffered} 条尚未归入卡片的新摘要</dd>` : ''}</dl>
+            <dl class="rp-facts">${depthLabel ? `<dt>注入位置</dt><dd>${esc(depthLabel)}（排在未整理的摘要和对话之前）</dd>` : ''}${groups.map(([label, list]) => `<dt>${esc(label)}</dt><dd>${esc(list.join('、'))}</dd>`).join('')}${plan.buffered ? `<dt>隐藏补漏</dt><dd>补入 ${plan.buffered} 条已隐藏但尚未归入卡片或阶段总结的摘要</dd>` : ''}</dl>
             ${plan.over ? '<p class="rp-note">便签和主线已经超过预算，卡片都没放进去；调大注入量，或精简便签。</p>' : ''}</details>`;
     }
 
@@ -119,14 +121,15 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
             budget ? `注入至多 ${number(budget.chars)} 字` : '', settings.injectReflection ? '' : '不注入反思'].filter(Boolean).join(' · ');
         return `<details class="rp-set-details" data-facts-settings ${nav(state).settings ? 'open' : ''}><summary>设置<small>${esc(summary)}</small></summary>
             <div class="rp-set-list">${switchRow('enabled', '记录剧情事实', '关掉后不再整理，也不注入；已有卡片保留', settings.enabled)}
-            ${switchRow('auto', '自动整理', '攒够一批摘要就整理一次，每次 1 次请求；未到一批时新摘要会先实时缓冲进提示词', settings.auto)}
-            ${numberRow('everySummaries', '每攒几条摘要整理一次', '未整理的摘要会实时缓冲不掉队；调大更省请求，最新一楼等下一条消息后再算', settings.everySummaries, 1, 50)}
+            ${switchRow('auto', '自动整理', '攒够一批摘要就整理一次，每次 1 次请求', settings.auto)}
+            ${numberRow('everySummaries', '每攒几条摘要整理一次', '越小越快并入卡片、请求越多；最新一楼等下一条消息后再算', settings.everySummaries, 1, 50)}
             ${numberRow('idleMinutes', '空闲几分钟后把剩下的整理掉', '0 表示不按空闲整理', settings.idleMinutes, 0, 240)}
             ${switchRow('deepAuto', '阶段总结后深度整理', '每存下一章阶段总结，全局合并重复卡、退场龙套并清理过期状态（每次 +1 次请求）', settings.deepAuto)}
             ${switchRow('review', '先审再用', '整理结果先进“待确认”，看过改了什么再应用', settings.review)}
             ${switchRow('injectReflection', '把主线与伏笔一起注入', '卡片之外，再给模型一段当前主线、伏笔与关键信息差', settings.injectReflection)}
             ${budgetRows(state, settings)}
-            ${numberRow('injectDepth', '放在最新消息往前第几条', '默认 2，靠近最新消息。0 是最后面，999 放回聊天最前面', settings.injectDepth, 0, 999)}</div></details>`;
+            ${switchRow('injectAutoDepth', '自动放在未整理内容之前', '按整理进度插在未整理摘要与对话前面，不重复发摘要也不倒灌；最多往前推 30 条', settings.injectAutoDepth)}
+            ${numberRow('injectDepth', settings.injectAutoDepth ? '最少往前留几条消息' : '放在最新消息往前第几条', settings.injectAutoDepth ? '默认 2，刚整理完也留在最新几条之前；填 999 始终放最前面' : '默认 2，靠近最新消息。0 是最后面，999 放回聊天最前面', settings.injectDepth, 0, 999)}</div></details>`;
     }
 
     // What the model could not settle: the card's current value against what the material said; the user picks.

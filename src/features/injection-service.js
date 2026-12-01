@@ -3,6 +3,7 @@ import {resolveSummaryGraph} from '../memory/summary-provenance.js';
 import { isFirstReplyTurn, openingFloors, openingNote } from '../shared/opening.js';
 import { recallText } from '../facts/recall.js';
 import { wrapFactsInjection } from '../facts/injection.js';
+import { resolveFactsInjectDepth } from '../facts/model.js';
 import { planStageInjection, recentStageCount, stageIndexLine, stageOnDemandConfigured } from '../memory/stage-on-demand.js';
 
 export function createInjectionService({
@@ -26,6 +27,8 @@ export function createInjectionService({
     renderFactsSection = () => ({ text: '' }),
     // Whether recall can stand in this round for the chapters it replaces (see stage-on-demand.js).
     isRecallReady = () => false,
+    // Floors left out by send-trim so dynamic facts depth counts the exact messages sent in coreChat.
+    getSkippedFloorIds = () => new Set(),
 } = {}) {
     function updateInjectionFromSummaries() {
         const state = ensureState();
@@ -79,12 +82,22 @@ export function createInjectionService({
         // The scene is the latest two floors (full cards); a few floors back and the recalled text bring one-line cards.
         const recentFloors = Math.max(1, Number(state.facts?.settings?.recentFloors) || 6);
         const messages = getChat?.() || [];
+        const skippedFloors = getSkippedFloorIds?.(state) || new Set();
+        const factsDepth = resolveFactsInjectDepth(state.facts, messages, { skippedFloors });
         const join = list => list.map(message => String(message?.mes || '')).join('\n');
         // A chapter that came with a recalled floor is context: it does not name cards or point at every 线索 in it.
         const floorHits = state.vectorMemory?.enabled ? (state.vectorMemory.lastHits || []).filter(hit => hit.recallTier !== 'event') : [];
-        const recentParts = { scene: join(messages.slice(-2)), recent: join(messages.slice(-recentFloors)), recalled: recallText(floorHits),
-            recalledFloors: floorHits.filter(hit => !hit.memoryHash && Number.isInteger(hit.messageId)).map(hit => hit.messageId) };
-        // It goes near the latest message on its own (see syncInjection), so it is not part of `memory`.
+        const lookback = Math.max(recentFloors, Math.min(factsDepth, 16));
+        const recentParts = {
+            scene: join(messages.slice(-2)),
+            recent: join(messages.slice(-lookback)),
+            recalled: recallText(floorHits),
+            recalledFloors: floorHits.filter(hit => !hit.memoryHash && Number.isInteger(hit.messageId)).map(hit => hit.messageId),
+            coveredHashes: coveredStories,
+            genericInjected: shouldInjectStory,
+            factsDepth,
+        };
+        // Positioned right before unconsolidated sent messages (or at fixed injectDepth when auto-depth is off).
         const factsResult = state.injection?.enabled === false ? null : renderFactsSection(state, recentParts);
         sources.facts = state.injection?.enabled === false ? '' : wrapFactsInjection(factsResult?.text || '', {
             asOfFloor: state.facts?.lastIntegratedFloor,
@@ -102,6 +115,7 @@ export function createInjectionService({
         return {
             memory, diagnostic,
             sources,
+            factsDepth,
             inlineValues,
             stats: {
                 epic: epicContents.length,
@@ -129,13 +143,13 @@ export function createInjectionService({
             false,
             role,
         );
-        // 剧情事实 changes with the scene, every round. Near the latest message the model reads it as what is going on now,
-        // and the summaries and the chat in front of it stay the same from round to round.
+        // 剧情事实 sits right before the unconsolidated sent messages (or at fixed injectDepth when auto-depth is off),
+        // so its snapshot precedes newer summaries and chat turns without duplicating or overriding them.
         setExtensionPrompt(
             `${injectionKey}_facts`,
             state.injection.enabled ? parts.sources.facts : '',
             extensionPromptTypes.IN_CHAT,
-            Number(state.facts?.settings?.injectDepth ?? 2),
+            Number(parts.factsDepth ?? state.facts?.settings?.injectDepth ?? 2),
             false,
             role,
         );

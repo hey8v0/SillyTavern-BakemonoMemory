@@ -17,7 +17,7 @@ export const factsInjectionOpening = '【剧情剪辑台：当前局面】';
 export const wrapFactsInjection = (text, { asOfFloor = -1, hasBuffer = false } = {}) => {
     if (!text) return '';
     const cutoff = Number.isInteger(asOfFloor) && asOfFloor >= 0
-        ? `（卡片整理至第 ${asOfFloor} 楼，后续变化以${hasBuffer ? '下方近期动态与' : ''}最新对话为准）`
+        ? `（卡片截至第 ${asOfFloor} 楼；第 ${asOfFloor + 1} 楼起的新变化以${hasBuffer ? '下方隐藏楼层动态及' : ''}后面的摘要与对话为准）`
         : '';
     return `${factsInjectionOpening}\n以下是记录的现状${cutoff}，只作参考，不要复述给用户。\n\n${text}\n【剧情剪辑台：当前局面结束】`;
 };
@@ -163,7 +163,7 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         const named = ordered.filter(entry => entry.level === 'name').map(entry => entry.card.name);
         const cardLines = [...notes, ...now, ...related];
         const bufferHead = buffered.length
-            ? `### 近期动态（第 ${buffered[0].from === buffered.at(-1).to ? buffered[0].from : `${buffered[0].from}–${buffered.at(-1).to}`} 楼，待归档）`
+            ? `### 近期隐藏楼层动态（第 ${buffered[0].from === buffered.at(-1).to ? buffered[0].from : `${buffered[0].from}–${buffered.at(-1).to}`} 楼，待归档）`
             : '';
         const body = [
             ...notes,

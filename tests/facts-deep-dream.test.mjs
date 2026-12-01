@@ -97,7 +97,8 @@ test('manual 深度整理 works with or without stage summaries, supports 先审
     const html = renderPage(r);
     assert.match(html, /data-facts-action="run-deep"/);
     assert.match(html, /阶段总结后深度整理/);
-    assert.match(html, /新摘要已实时缓冲/);
+    assert.match(html, /自动放在未整理内容之前/);
+    assert.match(html, /置于未整理内容前/);
     assert.match(html, /信息差[\s\S]*沈砚隐瞒了矿坑旧事/);
     assert.match(html, /触发词 店员/);
 

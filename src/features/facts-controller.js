@@ -1,4 +1,4 @@
-import { applyFactsUpdate, cardMentions, cardTriggerHits, createCard, injectionBudget as budgetFor, editCard, mergeCards, normalizeFacts, pruneIntegrated, removeCard, resolveConflict as settleConflict, seedTimelines, undoFactsUpdate } from '../facts/model.js';
+import { applyFactsUpdate, cardMentions, cardTriggerHits, createCard, injectionBudget as budgetFor, editCard, isSentChatMessage, mergeCards, normalizeFacts, pruneIntegrated, removeCard, resolveConflict as settleConflict, seedTimelines, undoFactsUpdate } from '../facts/model.js';
 import { parseFactCards } from '../facts/parser.js';
 import { summarizeFactsChanges } from '../facts/diff.js';
 import { buildLegacyImport, importCards } from '../facts/migration.js';
@@ -123,14 +123,23 @@ export function createFactsController({
             .sort((a, b) => a.floorEnd - b.floorEnd || a.floorStart - b.floorStart);
     }
 
-    // Summaries newer than the consolidated floor not yet folded into cards (including the latest floor): injected
-    // read-only as a working buffer so rounds between consolidations never lag behind.
-    function unconsolidatedSummaries(state = getState()) {
+    // Blind-spot fallback only: summaries newer than `lastIntegratedFloor` whose source floors are all hidden (`is_system`)
+    // and not covered by any stage/epic summary or generic story injection. Visible floors (including X-floor summary-only
+    // regex setups) already follow right after the dynamically placed 剧情事实 block and are never duplicated here.
+    function unconsolidatedSummaries(state = getState(), { coveredHashes = null, genericInjected = false } = {}) {
         const current = facts(state);
         if (!current.settings.enabled || !current.integrated) return [];
+        const chat = getChat() || [];
         const cursor = current.lastIntegratedFloor;
+        const covered = coveredHashes instanceof Set ? coveredHashes : new Set(coveredHashes || []);
+        const savedIds = genericInjected ? new Set((state.storySummaries || []).map(item => item?.hash).filter(Boolean)) : null;
         return summaryEntries(state)
-            .filter(entry => entry.floorEnd > cursor && current.integrated[entry.item.hash] !== entry.revision && summaryStatus(state, entry.item)?.valid !== false)
+            .filter(entry => entry.floorEnd > cursor
+                && current.integrated[entry.item.hash] !== entry.revision
+                && !covered.has(entry.item.hash)
+                && !(savedIds && savedIds.has(entry.item.hash))
+                && entry.floors.every(floor => !isSentChatMessage(chat[floor]))
+                && summaryStatus(state, entry.item)?.valid !== false)
             .sort((a, b) => a.floorEnd - b.floorEnd || a.floorStart - b.floorStart)
             .map(entry => ({ floorStart: entry.floorStart, floorEnd: entry.floorEnd, text: getBlockPlainText(entry.item.content).trim() }))
             .filter(item => item.text);

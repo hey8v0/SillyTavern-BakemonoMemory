@@ -1281,11 +1281,19 @@ const injectionService = createInjectionService({
     // v1.32.0: tables and 剧情状态 no longer inject; 剧情事实 does.
     renderVectorMemorySection,
     isRecallReady: (...args) => vectorMemoryService.isRecallReady(...args),
+    getSkippedFloorIds: state => sendTrim.skippedIds(state),
     renderFactsSection: (state, recentParts) => {
         const enriched = recentParts && typeof recentParts === 'object'
-            ? { ...recentParts, unconsolidated: recentParts.unconsolidated ?? factsController.unconsolidatedSummaries(state) }
+            ? {
+                ...recentParts,
+                unconsolidated: recentParts.unconsolidated ?? factsController.unconsolidatedSummaries(state, {
+                    coveredHashes: recentParts.coveredHashes,
+                    genericInjected: recentParts.genericInjected,
+                }),
+            }
             : recentParts;
         const result = renderFactsSection(factsController.facts(state), enriched, { budgetChars: factsController.injectionBudget(state).chars });
+        if (result?.plan && Number.isInteger(recentParts?.factsDepth)) result.plan.depth = recentParts.factsDepth;
         factsController.noteInjection(state, result);
         return result;
     },

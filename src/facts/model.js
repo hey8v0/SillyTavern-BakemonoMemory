@@ -27,7 +27,7 @@ export const factFieldHints = Object.freeze({
     rule: { 说明: '设定内容', 影响范围: '影响哪些人、地方或事' },
     note: { 内容: '只由你填写，模型只读' },
 });
-export const factSettingKeys = Object.freeze(['version', 'enabled', 'auto', 'deepAuto', 'review', 'everySummaries', 'idleMinutes', 'budgetAuto', 'budgetRatio', 'budgetChars', 'maxCards', 'recentFloors', 'materialChars', 'injectReflection', 'injectDepth']);
+export const factSettingKeys = Object.freeze(['version', 'enabled', 'auto', 'deepAuto', 'review', 'everySummaries', 'idleMinutes', 'budgetAuto', 'budgetRatio', 'budgetChars', 'maxCards', 'recentFloors', 'materialChars', 'injectReflection', 'injectAutoDepth', 'injectDepth']);
 
 // settings.version 2: on by default (v1.32.0). Settings saved before that carry no version and get the new default once.
 // settings.version 3: the injection budget follows the model's context (v1.40.0).
@@ -36,14 +36,36 @@ export function createDefaultFactSettings() {
     // everySummaries: 整理 runs once this many new 剧情摘要 have gathered; idleMinutes: or after this long without a message (0 = off).
     // deepAuto: run a global 深度整理 sweep after a 阶段总结 is saved (+1 request).
     // budgetAuto: inject up to budgetRatio % of the model's context; off: up to budgetChars characters.
-    // injectDepth: how many messages before the latest one the section goes (0 = after the last, 999 = before the whole chat).
+    // injectAutoDepth: place the section right before the unconsolidated sent messages (capped at maxAutoInjectDepth); off: fixed injectDepth.
+    // injectDepth: minimum/fallback messages before the latest one (0 = after the last, 999 = before the whole chat).
     return { version: factSettingsVersion, enabled: true, auto: true, deepAuto: true, review: false, everySummaries: 6, idleMinutes: 10, budgetAuto: true, budgetRatio: 6, budgetChars: 6000,
-        maxCards: 40, recentFloors: 6, materialChars: 24000, injectReflection: true, injectDepth: 2 };
+        maxCards: 40, recentFloors: 6, materialChars: 24000, injectReflection: true, injectAutoDepth: true, injectDepth: 2 };
 }
 // The automatic budget in characters (Chinese text runs close to one token per character): never below `min`, never
 // above `max`, and `unknown` when the model's context cannot be read. A context slider at a million says nothing about
 // how much a section should take of it; more than `max` is a fixed number the user sets.
 export const budgetLimits = Object.freeze({ min: 800, max: 8000, unknown: 4000 });
+export const maxAutoInjectDepth = 30;
+export const isSentChatMessage = message => !!message && (!message.is_system || Array.isArray(message.extra?.tool_invocations));
+
+// Places 剧情事实 right before the sent messages newer than `lastIntegratedFloor` so the snapshot up to floor N precedes
+// floor N+1's summaries and prose without duplicating them or overriding newer events. Falls back to `injectDepth` when
+// auto-depth is off, `injectDepth` is 999, or no newer sent messages exist yet; capped at `maxAutoInjectDepth`.
+export function resolveFactsInjectDepth(facts, chat = [], { skippedFloors = null } = {}) {
+    const settings = facts?.settings || {};
+    const raw = settings.injectDepth;
+    const base = raw === '' || raw == null || !Number.isFinite(Number(raw)) ? 2 : Math.max(0, Math.min(999, Math.round(Number(raw))));
+    if (settings.injectAutoDepth === false || base >= 999) return base;
+    const cursor = Number.isInteger(facts?.lastIntegratedFloor) ? facts.lastIntegratedFloor : -1;
+    if (cursor < 0 || !Array.isArray(chat) || !chat.length) return base;
+    const skipped = skippedFloors instanceof Set ? skippedFloors : new Set(skippedFloors || []);
+    let afterCursor = 0;
+    for (let id = cursor + 1; id < chat.length; id++) {
+        if (!isSentChatMessage(chat[id]) || skipped.has(id)) continue;
+        afterCursor += 1;
+    }
+    return afterCursor > 0 ? Math.min(maxAutoInjectDepth, Math.max(base, afterCursor)) : base;
+}
 export function injectionBudget(settings = {}, contextTokens = 0) {
     const ratio = Number(settings.budgetRatio) || 6;
     const context = Number(contextTokens) > 0 ? Math.round(Number(contextTokens)) : 0;
@@ -90,6 +112,7 @@ export function normalizeFactSettings(value) {
         budgetAuto, budgetRatio: number('budgetRatio', 1, 30),
         budgetChars: number('budgetChars', 500, 60000), maxCards: number('maxCards', 5, 200), recentFloors: number('recentFloors', 1, 50),
         materialChars: number('materialChars', 2000, 120000), injectReflection: source.injectReflection !== false,
+        injectAutoDepth: source.injectAutoDepth !== false,
         injectDepth: Number.isFinite(depth) ? Math.max(0, Math.min(999, Math.round(depth))) : defaults.injectDepth };
 }
 
