@@ -85,7 +85,11 @@ export function createInjectionService({
         const recentParts = { scene: join(messages.slice(-2)), recent: join(messages.slice(-recentFloors)), recalled: recallText(floorHits),
             recalledFloors: floorHits.filter(hit => !hit.memoryHash && Number.isInteger(hit.messageId)).map(hit => hit.messageId) };
         // It goes near the latest message on its own (see syncInjection), so it is not part of `memory`.
-        sources.facts = state.injection?.enabled === false ? '' : wrapFactsInjection(renderFactsSection(state, recentParts)?.text || '');
+        const factsResult = state.injection?.enabled === false ? null : renderFactsSection(state, recentParts);
+        sources.facts = state.injection?.enabled === false ? '' : wrapFactsInjection(factsResult?.text || '', {
+            asOfFloor: state.facts?.lastIntegratedFloor,
+            hasBuffer: !!(factsResult?.plan?.buffered > 0),
+        });
         const sections = [sources.summary, sources.memory, sources.time, sources.vector].filter(Boolean);
         const memory = sections.join('\n\n').trim();
         const savedSummaries = (state.stageSummaries?.length || 0) + (state.epicSummaries?.length || 0);

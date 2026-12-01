@@ -119,6 +119,19 @@ export function createFactsController({
             .sort((a, b) => a.floorEnd - b.floorEnd || a.floorStart - b.floorStart);
     }
 
+    // Summaries newer than the consolidated floor not yet folded into cards (including the latest floor): injected
+    // read-only as a working buffer so rounds between consolidations never lag behind.
+    function unconsolidatedSummaries(state = getState()) {
+        const current = facts(state);
+        if (!current.settings.enabled || !current.integrated) return [];
+        const cursor = current.lastIntegratedFloor;
+        return summaryEntries(state)
+            .filter(entry => entry.floorEnd > cursor && current.integrated[entry.item.hash] !== entry.revision && summaryStatus(state, entry.item)?.valid !== false)
+            .sort((a, b) => a.floorEnd - b.floorEnd || a.floorStart - b.floorStart)
+            .map(entry => ({ floorStart: entry.floorStart, floorEnd: entry.floorEnd, text: getBlockPlainText(entry.item.content).trim() }))
+            .filter(item => item.text);
+    }
+
     // `exceptTaskId`: the task whose result is being written is still marked running while the next batch is decided.
     function hasOpenTask(state = getState(), exceptTaskId = null) {
         return (state.taskQueue || []).some(task => task.kind === blockTypes.FACTS && task.id !== exceptTaskId && ['queued', 'running'].includes(task.status));
@@ -224,7 +237,7 @@ export function createFactsController({
         const material = note + taken.filter(entry => entry.plain)
             .map(entry => `第 ${range(entry)} 楼${entry.revised ? '（改过）' : entry.backfill ? '（补写）' : ''}：${entry.plain}`).join('\n\n');
         const { prompt, systemPrompt, cardIds } = buildFactsPrompt(current, material, {
-            template: effectiveFactsPrompt(state.generationPrompts?.facts), timeContext: storyTimeContext(state) });
+            template: effectiveFactsPrompt(state.generationPrompts?.facts), timeContext: storyTimeContext(state), directory: true });
         const sources = taken.map(entry => ({ hash: entry.item.hash, revision: entry.revision, floorEnd: entry.floorEnd }));
         const remaining = Math.max(0, pendingTotal - taken.length);
         return enqueueSummaryTask({
@@ -535,7 +548,7 @@ export function createFactsController({
         return current.settings;
     }
 
-    return { facts, pendingSummaries, enqueueBatch, runBatch, maybeRun, noteActivity, resume, onSummaryCommitted, runManual, handleTaskResult, previewUpdate, applyDraft, discardDraft,
+    return { facts, pendingSummaries, unconsolidatedSummaries, enqueueBatch, runBatch, maybeRun, noteActivity, resume, onSummaryCommitted, runManual, handleTaskResult, previewUpdate, applyDraft, discardDraft,
         undoLast, updateSettings, saveCard, addCard, mergeInto, deleteCard, cardHistory, legacySummary, importLegacy, sourceSignature, blockedBatch, chatShorterThanProgress,
         openConflicts, resolveConflict, injectionBudget, noteInjection, lastInjection, lastRequest };
 }

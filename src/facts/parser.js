@@ -43,6 +43,10 @@ export function parseFactCards(raw) {
     const conflicts = (Array.isArray(data.conflicts) ? data.conflicts : [])
         .filter(item => item && typeof item === 'object' && typeof item.name === 'string' && typeof item.says === 'string')
         .map(item => ({ name: item.name, field: typeof item.field === 'string' ? item.field : '', says: item.says }));
-    if (!Array.isArray(data.cards) && !retired.length && !revived.length && !Object.keys(reflection).length && !conflicts.length) throw new Error('整理结果里没有 cards、retired 或 reflection。');
-    return { cards, retired, revived, reflection, conflicts };
+    // Two cards confirmed to be the same entity (e.g. an early alias/disguise revealed later): { into, from }.
+    const merge = (Array.isArray(data.merge) ? data.merge : [])
+        .filter(item => item && typeof item === 'object' && typeof item.into === 'string' && typeof item.from === 'string')
+        .map(item => ({ into: item.into, from: item.from }));
+    if (!Array.isArray(data.cards) && !merge.length && !retired.length && !revived.length && !Object.keys(reflection).length && !conflicts.length) throw new Error('整理结果里没有 cards、retired 或 reflection。');
+    return { cards, merge, retired, revived, reflection, conflicts };
 }

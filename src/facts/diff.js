@@ -9,7 +9,9 @@ export function describeChange(change) {
     if (change.statusAfter === 'retired' && change.statusBefore !== 'retired') return { verb: '结束', fields: [] };
     const fields = factFields[change.kind].filter(key => (change.before?.[key] || '') !== (change.after?.[key] || ''))
         .map(key => ({ key, before: change.before?.[key] || '', after: change.after?.[key] || '', compacted: !!change.compacted?.includes(key) }));
-    return { verb: change.statusBefore === 'retired' ? '恢复' : '修改', fields };
+    if (change.mergedFrom?.length) fields.unshift({ key: '并入', before: '', after: change.mergedFrom.map(card => card.name).join('、') });
+    const verb = change.statusBefore === 'retired' ? '恢复' : change.mergedFrom?.length ? '合并' : '修改';
+    return { verb, fields };
 }
 
 export function renderFactsChanges(entry, esc = value => String(value ?? '')) {
@@ -21,7 +23,7 @@ export function renderFactsChanges(entry, esc = value => String(value ?? '')) {
         return `<section class="rp-entry-sec"><h4><span class="rp-verb">${esc(verb)}</span> ${esc(factKindLabels[change.kind] || change.kind)} · ${esc(change.name)}</h4>${rows}${kept}</section>`;
     });
     if (entry?.reflectionAfter) {
-        const lines = [['mainline', '主线'], ['threads', '伏笔与约定'], ['arcs', '人物弧线']]
+        const lines = [['mainline', '主线'], ['threads', '伏笔与约定'], ['arcs', '人物弧线'], ['tensions', '信息差']]
             .filter(([key]) => (entry.reflectionAfter[key] || '') !== (entry.reflectionBefore?.[key] || ''))
             .map(([key, label]) => `<div class="rp-event"><div class="rp-row-main"><strong>${esc(label)}</strong><small>${esc(entry.reflectionAfter[key])}</small></div></div>`).join('');
         if (lines) parts.push(`<section class="rp-entry-sec"><h4>反思</h4>${lines}</section>`);
@@ -34,8 +36,9 @@ export function summarizeFactsChanges(entry) {
     const changes = entry?.changes || [];
     const created = changes.filter(change => change.created).length;
     const retired = changes.filter(change => change.statusAfter === 'retired' && change.statusBefore !== 'retired').length;
-    const edited = changes.length - created - retired;
-    const bits = [created ? `新建 ${created} 张` : '', edited ? `修改 ${edited} 张` : '', retired ? `结束 ${retired} 张` : '', entry?.reflectionAfter ? '反思更新' : '',
+    const merged = changes.filter(change => !change.created && change.statusAfter !== 'retired' && change.mergedFrom?.length).length;
+    const edited = changes.length - created - retired - merged;
+    const bits = [created ? `新建 ${created} 张` : '', merged ? `合并 ${merged} 张` : '', edited ? `修改 ${edited} 张` : '', retired ? `结束 ${retired} 张` : '', entry?.reflectionAfter ? '反思更新' : '',
         entry?.conflicts?.length ? `${entry.conflicts.length} 处待裁决` : ''].filter(Boolean);
     return bits.join('，') || '没有变化';
 }

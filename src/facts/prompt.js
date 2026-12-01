@@ -2,27 +2,24 @@
  * The 整理事实 request: the stage's material, the cards it names, the user's notes and the current reflection.
  */
 import { getHash } from '../shared/text.js';
-import { cardTextLength, clip, currentStateFields, describeTransition, factFieldHints, factFieldLimits, factFields, factKindLabels, isOpenThread, latestFloor, overlongFields, selectRelevantCards, storyOrder } from './model.js';
+import { cardInvolvesPerson, cardMentions, cardTextLength, clip, currentStateFields, describeTransition, factFieldHints, factFieldLimits, factFields, factKindLabels, isOpenThread, latestFloor, overlongFields, selectRelevantCards, storyOrder } from './model.js';
 
-export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。下面是一段剧情的摘要材料，以及目前记录的相关事实卡片。请根据材料更新卡片。
+export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请根据下面的剧情摘要材料更新相关事实卡片。
 
 规则：
-- 只根据材料里明确发生的事更新；不续写、不猜测、不编造。
-- 只输出有变化或新出现的卡片，每张只写变了的字段；没变的字段和没变的卡片都不要写，不要抄旧内容。
-- fields 里的值会替换旧值。只想给某个字段补一句时写 "add":{"备注":"新的一句"}，会接到旧内容后面，不用重抄。
-- 卡片只写现在是什么样：现状字段一两句，性格、外貌只写稳定的特征，备注只留以后还用得上的。每个字段不超过下面说明的字数。事件经过交给剧情摘要，不要写进卡片。
-- 卡片标了"请精简"的：把它列出的字段重写到字数以内（合并重复、删掉过时的，不改事实，【】标记的说法要留下）。标了"用户填写"的字段不动。
-- 字段值写 null 表示这个信息已经明确失效或清空（目标完成或放弃、物品丢失、离开某地）；不要用空字符串表示清空。目标变了就直接写新的目标，旧值会自动记进“经过”，不用自己写“曾经”。
-- 处境、目标、持有、持有者、当前关系、状态这些现状字段，只写剧情里明确发生的事。角色说的、相信的、猜的，写进备注并加前缀：【声称】【猜测】【某某认为】；旧说法被后来的剧情推翻时改成【已推翻】。只有部分人物知道的事（秘密、隐瞒、旁白交代而角色不知道的），也写进备注并标【只有某某知道】或【秘密】，不要写成人人都知道的现状。
-- 材料和卡片现状矛盾、又分不清哪个对（材料是传闻，或早于现状）时，不要改字段，写进 conflicts：{"name":"卡片名","field":"字段","says":"材料怎么说"}。
-- 卡片按名字对应。已有卡片请用原名；同一人换了称呼，写进 aliases。同名不同类（一个人和一个地方都叫青石）是两张卡；拿不准两个称呼是不是同一个人时不要合并，写进 conflicts，field 填“身份”。
-- 标注为"用户填写"的字段原样保留，除非材料明确推翻。
-- 明确结束的对象（死亡、已了结、永久离场）写进 retired。标了"已结束"的卡片，材料提到它不代表它回来了，照常更新字段即可；只有剧情明确写了复活、归来、约定或任务重新开始，才把名字写进 revived。
-- 便签（note）由用户填写，不要修改。
-- 伏笔、约定、任务都记成 thread（线索）卡，状态写 未了 / 已了 / 失效；了结了就改状态，不要删。下面“未了的线索”列出了现在还开着的，材料里了结了的请改状态。
-- 卡片里的“经过”是以前的变化记录，只供参考，不要改回去。
-- reflection 两段各写一两句：mainline 当前主线，arcs 人物弧线的变化；没变就留空。推测要标【推测】。
-- 只输出一个 <factCards> 块，里面是 JSON，不要解释，不要代码围栏。
+- 只按材料里明确发生的事更新；不续写、不猜测、不编造。
+- 只输出有变化或新增的卡，每张只写变了的字段；没变的字段和卡都不要写，不要抄旧内容。只想补一句写 "add":{"备注":"新句"}，不用重抄。
+- 卡片只写现状：现状字段一两句，性格、外貌只写稳定特征，备注只留以后有用的，每项不超字数上限；事件经过交给剧情摘要。
+- 不要在卡片里留“昨天、明晚、三天前、刚才”等相对时间，也不要把“正在喝茶”这类当场动作写进处境；时间按剧情时间或楼层写成锚点，处境只写跨场景仍成立的状态。
+- 标了"请精简"的卡：将所列字段压缩到字数内（合并重复、删过时、留【】标记）。"用户填写"的字段不动，除非材料明确推翻。
+- 字段写 null 表示已失效或清空（目标达成/放弃、物品丢失、离开某地），勿用空串清空；目标换了直接写新目标，旧值自动记进“经过”，不用自写“曾经”。“经过”仅供参考，不要改回。
+- 现状字段（处境、目标、持有、持有者、当前关系、状态）只写明确事实。角色说法或猜测写进备注并标【声称】【猜测】【某某认为】，推翻后改标【已推翻】；仅部分人知晓的隐情也进备注并标【只有某某知道】或【秘密】。
+- 材料与现状矛盾且难辨真假时，不改字段，写进 conflicts：{"name":"卡名","field":"字段","says":"材料说法"}。
+- 按名字对应已有卡；换称呼写进 aliases。早期代称/马甲确认与同类型卡是同一对象时，写进 "merge":[{"into":"保留名","from":"旧卡名"}]；同名不同类分建两卡，拿不准是否同一人写进 conflicts（field 填“身份”）。
+- 死亡、了结、永久离场写进 retired；已结束的卡被提到只补字段，仅明确复活、归来或重启才写进 revived。便签（note）只读勿改。
+- 伏笔、约定、任务记为 thread 卡（状态：未了/已了/失效），了结时改状态勿删。
+- reflection 各一两句，没变留空：mainline 主线，arcs 人物弧线，tensions 关键信息差（已揭开写 null）；推测标【推测】。
+- 只输出一个 <factCards> JSON 块，不要解释或代码围栏。
 
 字段说明：
 {{fields}}
@@ -44,7 +41,7 @@ export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。下
 
 输出格式：
 <factCards>
-{"cards":[{"kind":"person","name":"姓名","fields":{"处境":"变了的字段才写"},"add":{"备注":"要补的一句"}}],"retired":[],"revived":[],"conflicts":[],"reflection":{"mainline":"","arcs":""}}
+{"cards":[{"kind":"person","name":"姓名","fields":{"处境":"变了的字段"},"add":{"备注":"补一句"}}],"merge":[],"retired":[],"revived":[],"conflicts":[],"reflection":{"mainline":"","arcs":"","tensions":""}}
 </factCards>`;
 
 export const factsSystemPrompt = '你是剧情剪辑台的事实整理器。只根据提供的材料更新事实卡片，不续写剧情，不扮演角色，不编造材料里没有的事。每张卡只写变了的字段，不要抄没变的内容。输出一个 <factCards> 块，不要解释或 Markdown 代码围栏。';
@@ -52,7 +49,7 @@ export const factsSystemPrompt = '你是剧情剪辑台的事实整理器。只�
 // Every default this prompt has had (hash:length of the text), the current one included. A chat or a saved configuration
 // keeps the text of its day; that is not a choice anyone made, so it reads as the current default and rule changes
 // reach it. A changed default goes on this list (tests/facts-request.test.mjs checks); the saved text is not rewritten.
-const stockFactsPrompts = new Set(['61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677']);
+const stockFactsPrompts = new Set(['2de50b63:1325', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677']);
 const promptKey = value => { const source = String(value || '').replace(/\r\n/g, '\n').trim(); return `${getHash(source)}:${source.length}`; };
 export const isStockFactsPrompt = value => stockFactsPrompts.has(promptKey(value));
 export const effectiveFactsPrompt = saved => !String(saved || '').trim() || isStockFactsPrompt(saved) ? defaultFactsPrompt : String(saved);
@@ -92,10 +89,24 @@ const rewriteOnly = card => ({ kind: card.kind, name: card.name, fields: Object.
 // How much of a request the cards may take. The first card always goes whole.
 const cardsBudget = 8000;
 const threadRows = 40;
+const directoryRows = 40;
 
-export function buildFactsPrompt(facts, material, { template = defaultFactsPrompt, maxCards = facts.settings?.maxCards || 40, timeContext = '' } = {}) {
-    // Only what the material names goes whole, most named first: a card it does not name has nothing to update.
-    const named = selectRelevantCards(facts.cards.filter(card => card.kind !== 'note'), material, { max: maxCards, includeNotes: false, namedOnly: true });
+// One-line index entry for an active card not sent as JSON (Orient): lets the model recognize aliases/pronouns and avoid duplicate cards.
+export function directoryRow(card) {
+    const firstKey = (currentStateFields[card.kind] || []).find(key => card.fields[key]) || factFields[card.kind].find(key => card.fields[key]);
+    const gist = firstKey ? `：${clip(card.fields[firstKey], 28)}` : '';
+    const aliases = card.aliases.length ? `（${clip(card.aliases.join('、'), 24)}）` : '';
+    return `- [${factKindLabels[card.kind]}] ${card.name}${aliases}${gist}`;
+}
+
+export function buildFactsPrompt(facts, material, { template = defaultFactsPrompt, maxCards = facts.settings?.maxCards || 40, timeContext = '', directory = false } = {}) {
+    const nonNotes = facts.cards.filter(card => card.kind !== 'note');
+    // Only what the material names goes whole, most named first; plus relationships whose two parties are both in the material.
+    const directNamed = selectRelevantCards(nonNotes, material, { max: maxCards, includeNotes: false, namedOnly: true });
+    const namedPeople = nonNotes.filter(card => card.kind === 'person' && cardMentions(card, material) > 0);
+    const coRelationships = namedPeople.length < 2 ? [] : nonNotes.filter(card => card.status === 'active' && card.kind === 'relationship'
+        && !directNamed.includes(card) && namedPeople.filter(person => cardInvolvesPerson(person, card)).length >= 2);
+    const named = [...directNamed, ...coRelationships].slice(0, Math.max(1, maxCards));
     let used = 0;
     const fits = shown => { const length = JSON.stringify(shown).length; if (used && used + length > cardsBudget) return false; used += length; return true; };
     const relevant = [], shown = [];
@@ -107,12 +118,18 @@ export function buildFactsPrompt(facts, material, { template = defaultFactsPromp
         .sort((a, b) => cardTextLength(b) - cardTextLength(a)).slice(0, 2);
     for (const card of long) { const fields = rewriteOnly(card); if (fits(fields)) { relevant.push(card); shown.push(fields); } }
     const notes = facts.cards.filter(card => card.status === 'active' && card.kind === 'note' && card.fields.内容);
-    const reflection = ['mainline', 'arcs'].filter(key => facts.reflection[key]).map(key => `${{ mainline: '主线', arcs: '弧线' }[key]}：${facts.reflection[key]}`).join('\n') || '（还没有）';
+    const reflection = ['mainline', 'arcs', 'tensions'].filter(key => facts.reflection[key]).map(key => `${{ mainline: '主线', arcs: '弧线', tensions: '信息差' }[key]}：${facts.reflection[key]}`).join('\n') || '（还没有）';
     const relevantIds = new Set(relevant.map(card => card.id));
     // Other open threads, the most recent first: enough to close one by name.
     const openThreads = facts.cards.filter(card => isOpenThread(card) && !relevantIds.has(card.id))
         .map((card, index) => ({ card, index })).sort((a, b) => latestFloor(b.card) - latestFloor(a.card) || a.index - b.index).map(({ card }) => card);
+    const threadIds = new Set(openThreads.map(card => card.id));
     const threadRow = card => `- ${card.name}${card.fields.内容 ? `：${clip(card.fields.内容, 40)}` : ''}${card.fields.参与者 ? `（${clip(card.fields.参与者, 30)}）` : ''}`;
+    const otherActive = !directory ? [] : nonNotes.filter(card => card.status === 'active' && !relevantIds.has(card.id) && !threadIds.has(card.id))
+        .sort((a, b) => latestFloor(b) - latestFloor(a));
+    const directoryText = otherActive.length
+        ? [...otherActive.slice(0, directoryRows).map(directoryRow), ...(otherActive.length > directoryRows ? [`另有 ${otherActive.length - directoryRows} 张`] : [])].join('\n')
+        : '';
     const replacements = {
         fields: describeFactFields(),
         reflection,
@@ -123,6 +140,10 @@ export function buildFactsPrompt(facts, material, { template = defaultFactsPromp
     };
     let prompt = String(template || defaultFactsPrompt);
     for (const [key, value] of Object.entries(replacements)) prompt = prompt.replaceAll(`{{${key}}}`, value);
+    if (directoryText) {
+        const block = `已有其他卡片（只读名录，供核对重名与代称；没变化不要输出）：\n${directoryText}`;
+        prompt = prompt.includes('\n材料：') ? prompt.replace('\n材料：', `\n${block}\n\n材料：`) : `${prompt}\n\n${block}`;
+    }
     if (!String(template || '').includes('{{material}}')) prompt += `\n\n材料：\n${replacements.material}`;
     return { prompt: [timeContext, prompt].filter(Boolean).join('\n\n'), systemPrompt: factsSystemPrompt, cardIds: relevant.map(card => card.id) };
 }

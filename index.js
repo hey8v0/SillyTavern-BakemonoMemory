@@ -1282,7 +1282,10 @@ const injectionService = createInjectionService({
     renderVectorMemorySection,
     isRecallReady: (...args) => vectorMemoryService.isRecallReady(...args),
     renderFactsSection: (state, recentParts) => {
-        const result = renderFactsSection(factsController.facts(state), recentParts, { budgetChars: factsController.injectionBudget(state).chars });
+        const enriched = recentParts && typeof recentParts === 'object'
+            ? { ...recentParts, unconsolidated: recentParts.unconsolidated ?? factsController.unconsolidatedSummaries(state) }
+            : recentParts;
+        const result = renderFactsSection(factsController.facts(state), enriched, { budgetChars: factsController.injectionBudget(state).chars });
         factsController.noteInjection(state, result);
         return result;
     },

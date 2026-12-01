@@ -163,7 +163,7 @@ test('the automatic budget stops at 8,000 characters; more takes a fixed number'
 
 // A chat or a saved configuration keeps the default prompt of its day: rule changes never reached it.
 test('a saved prompt that is an old default counts as the default; a prompt the user wrote stays', () => {
-    assert.equal(retiredFactsPrompts.length, 6);
+    assert.equal(retiredFactsPrompts.length, 7);
     assert.ok(isStockFactsPrompt(defaultFactsPrompt), 'a changed default goes on the list, or the next change cannot reach the chats that saved it');
     for (const old of retiredFactsPrompts) {
         assert.equal(effectiveFactsPrompt(old), defaultFactsPrompt);

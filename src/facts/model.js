@@ -67,7 +67,7 @@ export const overlongFields = card => card.updatedBy === 'import' ? []
 export const cardTextLength = card => Object.values(card?.fields || {}).reduce((sum, value) => sum + String(value || '').length, 0);
 
 export function createDefaultFacts() {
-    return { version: 1, revision: 0, cards: [], reflection: { mainline: '', threads: '', arcs: '', updatedAt: null },
+    return { version: 1, revision: 0, cards: [], reflection: { mainline: '', threads: '', arcs: '', tensions: '', updatedAt: null },
         history: [], doneStages: [], settings: createDefaultFactSettings(), lastRunAt: null, lastIntegratedFloor: -1, integrated: {}, lastActivityAt: null, conflicts: [], timelineVersion: 1 };
 }
 
@@ -217,7 +217,7 @@ export function normalizeFacts(value) {
         version: 1,
         revision: Number.isInteger(source.revision) ? source.revision : 0,
         cards,
-        reflection: { mainline: text(reflection.mainline), threads: text(reflection.threads), arcs: text(reflection.arcs),
+        reflection: { mainline: text(reflection.mainline), threads: text(reflection.threads), arcs: text(reflection.arcs), tensions: text(reflection.tensions),
             updatedAt: typeof reflection.updatedAt === 'string' ? reflection.updatedAt : null },
         history: (Array.isArray(source.history) ? source.history : []).filter(entry => entry && typeof entry === 'object' && typeof entry.id === 'string').slice(-60),
         doneStages: [...new Set((Array.isArray(source.doneStages) ? source.doneStages : []).filter(hash => typeof hash === 'string'))],
@@ -316,6 +316,7 @@ export function cardMentions(card, textValue) {
     const source = String(textValue || '').toLowerCase();
     return [card.name, ...card.aliases].reduce((sum, name) => sum + occurrences(source, String(name).toLowerCase()), 0);
 }
+export const cardInvolvesPerson = (person, card) => cardMentions(person, [card.name, ...(card.aliases || []), ...Object.values(card.fields || {})].join('\n')) > 0;
 
 // Cards to send or inject for a piece of text: the ones it names, pinned ones, and open 线索. Notes are the
 // user's own guidance and come along too. A card that ended (a death, a closed 约定) comes only when the text
@@ -459,6 +460,45 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         changes.push({ cardId: card.id, kind: card.kind, name: card.name, created: false, before: Object.fromEntries(moved.map(key => [key, before[key]])),
             after: Object.fromEntries(moved.map(key => [key, after[key]])), statusBefore: card.status, statusAfter: card.status, kept, metaBefore, ...(compacted.length ? { compacted } : {}) });
     });
+    // Confirmed merges (e.g. an early disguise card revealed to be a named character): reversible via mergedFrom.
+    for (const raw of Array.isArray(parsed?.merge) ? parsed.merge : []) {
+        const intoName = text(raw?.into, 200), fromName = text(raw?.from, 200);
+        if (!intoName || !fromName) continue;
+        const keep = findCard(facts.cards, intoName);
+        const remove = keep ? findCard(facts.cards, fromName, keep.kind) : null;
+        if (!keep || !remove || keep.id === remove.id || keep.kind === 'note' || remove.kind === 'note' || kindGroup[keep.kind] !== kindGroup[remove.kind]) continue;
+        if (remove.updatedBy === 'user' || remove.statusBy === 'user' || remove.userFields?.length) {
+            conflict({ cardId: keep.id, name: keep.name, kind: keep.kind, field: '身份', current: `${keep.name} / ${remove.name}`,
+                says: `整理认为「${remove.name}」与「${keep.name}」是同一对象；因「${remove.name}」有你的修改，保留未并，可在卡片“⋯”里手动合并` });
+            continue;
+        }
+        const removedSnapshot = structuredClone(remove);
+        let change = changes.find(item => item.cardId === keep.id);
+        if (!change) {
+            change = { cardId: keep.id, kind: keep.kind, name: keep.name, created: false, before: {}, after: {}, statusBefore: keep.status, statusAfter: keep.status, kept: [],
+                metaBefore: { updatedAt: keep.updatedAt, updatedBy: keep.updatedBy, sourceStage: keep.sourceStage, aliases: [...keep.aliases], asOf: { ...(keep.asOf || {}) }, statusBy: keep.statusBy, floors: [...(keep.floors || [])] } };
+            changes.push(change);
+        } else if (change.metaBefore && !change.metaBefore.floors) change.metaBefore.floors = [...(keep.floors || [])];
+        const note = noteFieldOf[keep.kind];
+        for (const key of factFields[keep.kind]) {
+            if (!keep.fields[key] && remove.fields[key]) {
+                if (!change.created && !(key in change.before)) change.before[key] = '';
+                keep.fields[key] = remove.fields[key];
+                change.after[key] = keep.fields[key];
+            } else if (key === note && remove.fields[key] && !keep.userFields?.includes(key) && !String(keep.fields[key] || '').includes(remove.fields[key])) {
+                if (!change.created && !(key in change.before)) change.before[key] = keep.fields[key] || '';
+                keep.fields[key] = appendText(keep.fields[key], remove.fields[key]);
+                change.after[key] = keep.fields[key];
+            }
+        }
+        keep.aliases = [...new Set([...keep.aliases, remove.name, ...remove.aliases])].filter(alias => normalizeName(alias) !== normalizeName(keep.name));
+        keep.floors = floorList([...(keep.floors || []), ...(remove.floors || [])]);
+        keep.pinned = keep.pinned || remove.pinned;
+        keep.updatedAt = now;
+        facts.cards = facts.cards.filter(card => card.id !== remove.id);
+        change.mergedFrom = [...(change.mergedFrom || []), removedSnapshot];
+        touched.add(keep.id);
+    }
     // Status changes: an end or a return the result names, from material not older than the current status, and not
     // over a status the user set (that becomes a conflict for the user).
     const setStatus = (card, status, label) => {
@@ -504,8 +544,13 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
     const reflectionBefore = { ...facts.reflection };
     const incomingReflection = parsed?.reflection && typeof parsed.reflection === 'object' ? parsed.reflection : {};
     let reflectionChanged = false;
-    for (const key of ['mainline', 'threads', 'arcs']) {
-        const value = text(incomingReflection[key]);
+    for (const key of ['mainline', 'threads', 'arcs', 'tensions']) {
+        const rawValue = incomingReflection[key];
+        if (rawValue === null || clearMarker.test(text(rawValue))) {
+            if (facts.reflection[key]) { facts.reflection[key] = ''; reflectionChanged = true; }
+            continue;
+        }
+        const value = text(rawValue);
         if (value && value !== facts.reflection[key]) { facts.reflection[key] = value; reflectionChanged = true; }
     }
     if (reflectionChanged) facts.reflection.updatedAt = now;
@@ -536,7 +581,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         recordChangeTransitions(card, change, { floor: Number.isInteger(floorTo) ? floorTo : null, at: now, entryId, floors });
         // The undo record keeps only what this change moved (aliases, state floors, who set the status, stage).
         const meta = change.metaBefore;
-        if (meta) for (const key of ['aliases', 'asOf', 'statusBy', 'sourceStage']) if (JSON.stringify(meta[key] ?? null) === JSON.stringify(card[key] ?? null)) delete meta[key];
+        if (meta) for (const key of ['aliases', 'asOf', 'statusBy', 'sourceStage', 'floors']) if (JSON.stringify(meta[key] ?? null) === JSON.stringify(card[key] ?? null)) delete meta[key];
     }
     const entry = { id: entryId, at: now, trigger, stageHash, taskId, changes,
         floorBefore, floorFrom: from, floorTo: Number.isInteger(floorTo) ? floorTo : null, sources: read, conflicts: conflictIds,
@@ -553,6 +598,9 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
     const entry = entryId ? facts.history.find(item => item.id === entryId) : [...facts.history].reverse().find(item => !item.undone);
     if (!entry || entry.undone) return null;
     for (const change of [...entry.changes].reverse()) {
+        if (Array.isArray(change.mergedFrom)) {
+            for (const removed of change.mergedFrom) if (removed?.id && !facts.cards.some(item => item.id === removed.id)) facts.cards.push(structuredClone(removed));
+        }
         const index = facts.cards.findIndex(card => card.id === change.cardId);
         if (index < 0) continue;
         if (change.created) { facts.cards.splice(index, 1); continue; }
@@ -565,10 +613,10 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
             card.fields[key] = before;
         }
         card.status = change.statusBefore || card.status;
-        if (change.metaBefore && !editedSince) Object.assign(card, change.metaBefore, { ...(change.metaBefore.aliases ? { aliases: [...change.metaBefore.aliases] } : {}), ...(change.metaBefore.asOf ? { asOf: { ...change.metaBefore.asOf } } : {}) });
+        if (change.metaBefore && !editedSince) Object.assign(card, change.metaBefore, { ...(change.metaBefore.aliases ? { aliases: [...change.metaBefore.aliases] } : {}), ...(change.metaBefore.asOf ? { asOf: { ...change.metaBefore.asOf } } : {}), ...(change.metaBefore.floors ? { floors: [...change.metaBefore.floors] } : {}) });
         else if (!editedSince) card.updatedAt = now;
         else if (change.metaBefore?.asOf) card.asOf = { ...change.metaBefore.asOf };
-        if (change.floorsAdded || change.floorsDropped) card.floors = floorList([...(card.floors || []).filter(floor => !(change.floorsAdded || []).includes(floor)), ...(change.floorsDropped || [])]);
+        if (!change.metaBefore?.floors && (change.floorsAdded || change.floorsDropped)) card.floors = floorList([...(card.floors || []).filter(floor => !(change.floorsAdded || []).includes(floor)), ...(change.floorsDropped || [])]);
     }
     for (const card of facts.cards) if (card.timeline?.some(item => item.entryId === entry.id)) card.timeline = card.timeline.filter(item => item.entryId !== entry.id);
     if (entry.reflectionAfter) facts.reflection = { ...entry.reflectionBefore };

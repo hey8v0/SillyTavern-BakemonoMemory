@@ -9,12 +9,49 @@
  * When the budget runs out, the least relevant cards step down one rung at a time (one line → name only → left out),
  * the scene last. A card is never cut in the middle.
  */
-import { cardMentions, clip, describeCard, factFields, factKindLabels, injectionBudget, isOpenThread, latestFloor, storyOrder } from './model.js';
+import { cardInvolvesPerson, cardMentions, clip, describeCard, factFields, factKindLabels, injectionBudget, isOpenThread, latestFloor, storyOrder } from './model.js';
 
 // The section goes near the latest message as a block of its own (it changes from round to round, and whatever follows
 // a changed block in a prompt cannot be cached), so it says what it is.
 export const factsInjectionOpening = '【剧情剪辑台：当前局面】';
-export const wrapFactsInjection = text => !text ? '' : `${factsInjectionOpening}\n以下是记录的现状，只作参考，不要复述给用户。\n\n${text}\n【剧情剪辑台：当前局面结束】`;
+export const wrapFactsInjection = (text, { asOfFloor = -1, hasBuffer = false } = {}) => {
+    if (!text) return '';
+    const cutoff = Number.isInteger(asOfFloor) && asOfFloor >= 0
+        ? `（卡片整理至第 ${asOfFloor} 楼，后续变化以${hasBuffer ? '下方近期动态与' : ''}最新对话为准）`
+        : '';
+    return `${factsInjectionOpening}\n以下是记录的现状${cutoff}，只作参考，不要复述给用户。\n\n${text}\n【剧情剪辑台：当前局面结束】`;
+};
+
+// Compact one-line state digest from a 剧情摘要 not yet consolidated into cards (0 extra requests).
+export function summarizePendingSummary(raw, { maxChars = 150 } = {}) {
+    const cleaned = String(raw || '').replace(/<summary\b[^>]*>[\s\S]*?<\/summary>/gi, '').replace(/<[^>]+>/g, '').replace(/\r\n/g, '\n').trim();
+    if (!cleaned) return '';
+    const lines = cleaned.split('\n').map(line => line.trim()).filter(Boolean);
+    const meta = [];
+    const pieces = [];
+    let section = 'events';
+    for (const line of lines) {
+        if (/^[📋\s]*(?:剧情摘要|正文摘要|摘要)$/.test(line)) continue;
+        if (/^【.*『[^』]*』.*】$/.test(line)) {
+            const bits = line.replace(/^【[^『]*『[^』]*』/, '').replace(/[☆】]+$/g, '').split('★').map(bit => bit.trim())
+                .filter(bit => bit && !/^(?:时间(?:\/时间跨度)?[：:]\s*未知|未知)$/.test(bit));
+            meta.push(...bits);
+            continue;
+        }
+        const sec = line.match(/^➤.*?【([^】]+)】/);
+        if (sec) {
+            const name = sec[1];
+            section = /收音|对话|台词|语录|原话/.test(name) ? 'skip' : 'keep';
+            continue;
+        }
+        if (section === 'skip' || /^>/.test(line)) continue;
+        const body = line.replace(/^(?:[-*•]|\d+[.、])\s*/, '').trim();
+        if (!body || /^(?:\[(?:未回收伏笔|✅\s*本回合回收)\][：:]\s*无|无)$/.test(body)) continue;
+        pieces.push(body);
+    }
+    const joined = [...(meta.length ? [`[${meta.join(' · ')}]`] : []), ...pieces].join('；');
+    return clip(joined, maxChars);
+}
 
 // The last couple of transitions of a card, as one clause: 曾经：持有者 林晚（到第 24 楼）、沈砚（到第 51 楼）.
 export function describeTimeline(card, { max = 2 } = {}) {
@@ -48,17 +85,16 @@ export function renderOpenThreads(cards = []) {
 }
 export function renderReflection(reflection, cards = []) {
     const threads = cards.some(card => card.kind === 'thread') ? renderOpenThreads(cards) : reflection?.threads || '';
-    const lines = [['mainline', '主线', reflection?.mainline], ['threads', '伏笔与约定', threads], ['arcs', '人物弧线', reflection?.arcs]]
+    const lines = [['mainline', '主线', reflection?.mainline], ['threads', '伏笔与约定', threads], ['arcs', '人物弧线', reflection?.arcs], ['tensions', '信息差', reflection?.tensions]]
         .filter(([, , value]) => value).map(([, label, value]) => `${label}：${value}`);
     return lines.length ? '## 主线与伏笔\n' + lines.join('\n') : '';
 }
 
 const marksLine = '（【】里是传闻、推测或只有部分人物知道的事，不是所有人物都知道的事实。）';
-const emptyPlan = budget => ({ budget, used: 0, full: [], short: [], named: [], dropped: [], over: false });
+const emptyPlan = budget => ({ budget, used: 0, full: [], short: [], named: [], dropped: [], buffered: 0, over: false });
 
-// `recent`: { scene, recent, recalled } (the latest floors, a few floors back, recalled old summaries), or one
-// string that counts as the scene. Returns the text and a plan: which cards went in full, in one line, by name, or
-// not at all, and how much of the budget was used.
+// `recent`: { scene, recent, recalled, unconsolidated } (the latest floors, a few floors back, recalled old summaries,
+// and new summaries not yet consolidated), or one string that counts as the scene. Returns the text and a plan.
 export function renderFactsSection(facts, recent, { budgetChars = injectionBudget(facts?.settings || {}, 0).chars, injectReflection = facts?.settings?.injectReflection !== false } = {}) {
     if (!facts?.settings?.enabled) return { text: '', cards: [], omitted: 0, plan: emptyPlan(budgetChars) };
     const parts = recent && typeof recent === 'object' ? recent : { scene: String(recent || '') };
@@ -73,7 +109,7 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         entries.set(card.id, { card, tier, want, level: want, priority });
     };
     const scenePeople = cards.filter(card => card.kind === 'person' && cardMentions(card, scene) > 0);
-    const involves = (person, card) => cardMentions(person, [card.name, ...Object.values(card.fields)].join('\n')) > 0;
+    const involves = cardInvolvesPerson;
     for (const card of cards) {
         if (card.kind === 'note') { if (card.status === 'active' && card.fields.内容) add(card, 'note', 'full', 1e7); continue; }
         const active = card.status === 'active';
@@ -101,34 +137,58 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         if (!lines.has(key)) lines.set(key, entry.level === 'full' ? renderFactCardLine(entry.card, { timeline: 1 }) : renderFactCardShort(entry.card));
         return lines.get(key);
     };
+    // Working buffer: summaries newer than lastIntegratedFloor not yet consolidated into cards, newest prioritized.
+    const rawBuffer = (Array.isArray(parts.unconsolidated) ? parts.unconsolidated : []).map(item => {
+        const from = Number.isInteger(item?.floorStart) ? item.floorStart : item?.floorEnd;
+        const to = Number.isInteger(item?.floorEnd) ? item.floorEnd : from;
+        const digest = summarizePendingSummary(item?.text);
+        if (!digest || !Number.isInteger(to)) return null;
+        const range = from === to ? `${to}` : `${from}–${to}`;
+        return { from, to, line: `- 第 ${range} 楼：${digest}` };
+    }).filter(Boolean);
+    const bufferCap = Math.min(1200, Math.max(240, Math.floor(budgetChars * 0.28)));
+    let bufferUsed = 0;
+    let buffered = [];
+    for (const item of [...rawBuffer].reverse()) {
+        if (buffered.length && bufferUsed + item.line.length + 1 > bufferCap) break;
+        bufferUsed += item.line.length + 1;
+        buffered.unshift(item);
+    }
     const compose = () => {
         const shown = level => tier => ordered.filter(entry => entry.tier === tier && (level ? entry.level === level : ['full', 'short'].includes(entry.level))).map(lineOf);
         const notes = shown()('note'), now = shown()('scene'), related = shown()('related');
         const named = ordered.filter(entry => entry.level === 'name').map(entry => entry.card.name);
         const cardLines = [...notes, ...now, ...related];
+        const bufferHead = buffered.length
+            ? `### 近期动态（第 ${buffered[0].from === buffered.at(-1).to ? buffered[0].from : `${buffered[0].from}–${buffered.at(-1).to}`} 楼，待归档）`
+            : '';
         const body = [
             ...notes,
             ...(now.length ? ['### 当前局面', ...now] : []),
             ...(related.length ? ['### 其他相关', ...related] : []),
             ...(named.length ? [`另有：${named.join('、')}（这一轮没写详情，提到时会写出）`] : []),
+            ...(buffered.length ? [bufferHead, ...buffered.map(item => item.line)] : []),
         ];
         const factsText = body.length ? ['## 剧情事实', ...(cardLines.some(line => /【[^】\n]{1,14}】/.test(line)) ? [marksLine] : []), ...body].join('\n') : '';
         const threads = otherThreads.length ? otherThreads.join('、') : legacyThreads;
-        const reflectionLines = injectReflection ? [['主线', facts.reflection?.mainline], ['伏笔与约定', threads], ['人物弧线', facts.reflection?.arcs]].filter(([, value]) => value).map(([label, value]) => `${label}：${value}`) : [];
+        const reflectionLines = injectReflection ? [['主线', facts.reflection?.mainline], ['伏笔与约定', threads], ['人物弧线', facts.reflection?.arcs], ['信息差', facts.reflection?.tensions]].filter(([, value]) => value).map(([label, value]) => `${label}：${value}`) : [];
         const reflectionText = reflectionLines.length ? '## 主线与伏笔\n' + reflectionLines.join('\n') : '';
         return [factsText, reflectionText].filter(Boolean).join('\n\n');
     };
-    // Steps down, least relevant first: other cards to a name, the open-thread names past the five most recent, the
-    // scene to one line, the remaining thread names, other names out, the scene to a name, pinned cards to one line,
-    // then out. The user's notes never step down.
+    // Steps down, least relevant first: other cards to a name, the open-thread names past the five most recent, older
+    // buffered lines past the latest two, the scene to one line, the remaining thread names, other names out, remaining
+    // buffer lines, the scene to a name, pinned cards to one line, then out. The user's notes never step down.
     const lowFirst = [...ordered].reverse().filter(entry => entry.tier !== 'note');
     const dropThread = () => { otherThreads = otherThreads.slice(0, -1); };
+    const dropOldestBuffer = () => { buffered = buffered.slice(1); };
     const steps = [
         ...lowFirst.filter(entry => entry.tier === 'related').map(entry => () => { entry.level = 'name'; }),
         ...otherThreads.slice(5).map(() => dropThread),
+        ...buffered.slice(0, -2).map(() => dropOldestBuffer),
         ...lowFirst.filter(entry => entry.tier === 'scene' && !entry.card.pinned).map(entry => () => { entry.level = 'short'; }),
         ...otherThreads.slice(0, 5).map(() => dropThread),
         ...lowFirst.filter(entry => entry.tier === 'related').map(entry => () => { entry.level = 'drop'; }),
+        ...buffered.slice(-2).map(() => dropOldestBuffer),
         ...lowFirst.filter(entry => entry.tier === 'scene' && !entry.card.pinned).map(entry => () => { entry.level = 'name'; }),
         ...lowFirst.filter(entry => entry.card.pinned).map(entry => () => { entry.level = 'short'; }),
         ...lowFirst.filter(entry => entry.tier === 'scene').map(entry => () => { entry.level = 'drop'; }),
@@ -140,6 +200,6 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         text = compose();
     }
     const names = level => ordered.filter(entry => entry.level === level).map(entry => entry.card.name);
-    const plan = { budget: budgetChars, used: text.length, full: names('full'), short: names('short'), named: names('name'), dropped: names('drop'), over: text.length > budgetChars };
+    const plan = { budget: budgetChars, used: text.length, full: names('full'), short: names('short'), named: names('name'), dropped: names('drop'), buffered: buffered.length, over: text.length > budgetChars };
     return { text, cards: ordered.filter(entry => ['full', 'short'].includes(entry.level)).map(entry => entry.card), omitted: plan.named.length + plan.dropped.length, plan };
 }
