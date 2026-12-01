@@ -118,7 +118,7 @@ export function createSummaryTaskQueue({
                     // An automatic task whose source moved on (a reroll, an edit) is dropped without a draft and
                     // without pausing the queue: the next automatic run picks the material again from the chat.
                     // 整理事实 started by count or by idle time is automatic in the same sense; a manual one waits.
-                    const automatic = task.trigger === 'auto' || /^facts_(auto|idle)$/.test(String(task.trigger || ''));
+                    const automatic = task.trigger === 'auto' || /^facts_(auto|idle|deep)$/.test(String(task.trigger || ''));
                     const sourceMoved = message => {
                         if (!automatic) { state.taskQueuePaused=true; return new Error(message); }
                         return new Error(resultHandlers[task.kind]

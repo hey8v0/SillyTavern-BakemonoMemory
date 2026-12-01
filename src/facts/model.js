@@ -27,16 +27,17 @@ export const factFieldHints = Object.freeze({
     rule: { 说明: '设定内容', 影响范围: '影响哪些人、地方或事' },
     note: { 内容: '只由你填写，模型只读' },
 });
-export const factSettingKeys = Object.freeze(['version', 'enabled', 'auto', 'review', 'everySummaries', 'idleMinutes', 'budgetAuto', 'budgetRatio', 'budgetChars', 'maxCards', 'recentFloors', 'materialChars', 'injectReflection', 'injectDepth']);
+export const factSettingKeys = Object.freeze(['version', 'enabled', 'auto', 'deepAuto', 'review', 'everySummaries', 'idleMinutes', 'budgetAuto', 'budgetRatio', 'budgetChars', 'maxCards', 'recentFloors', 'materialChars', 'injectReflection', 'injectDepth']);
 
 // settings.version 2: on by default (v1.32.0). Settings saved before that carry no version and get the new default once.
 // settings.version 3: the injection budget follows the model's context (v1.40.0).
 export const factSettingsVersion = 3;
 export function createDefaultFactSettings() {
     // everySummaries: 整理 runs once this many new 剧情摘要 have gathered; idleMinutes: or after this long without a message (0 = off).
+    // deepAuto: run a global 深度整理 sweep after a 阶段总结 is saved (+1 request).
     // budgetAuto: inject up to budgetRatio % of the model's context; off: up to budgetChars characters.
     // injectDepth: how many messages before the latest one the section goes (0 = after the last, 999 = before the whole chat).
-    return { version: factSettingsVersion, enabled: true, auto: true, review: false, everySummaries: 6, idleMinutes: 10, budgetAuto: true, budgetRatio: 6, budgetChars: 6000,
+    return { version: factSettingsVersion, enabled: true, auto: true, deepAuto: true, review: false, everySummaries: 6, idleMinutes: 10, budgetAuto: true, budgetRatio: 6, budgetChars: 6000,
         maxCards: 40, recentFloors: 6, materialChars: 24000, injectReflection: true, injectDepth: 2 };
 }
 // The automatic budget in characters (Chinese text runs close to one token per character): never below `min`, never
@@ -68,7 +69,7 @@ export const cardTextLength = card => Object.values(card?.fields || {}).reduce((
 
 export function createDefaultFacts() {
     return { version: 1, revision: 0, cards: [], reflection: { mainline: '', threads: '', arcs: '', tensions: '', updatedAt: null },
-        history: [], doneStages: [], settings: createDefaultFactSettings(), lastRunAt: null, lastIntegratedFloor: -1, integrated: {}, lastActivityAt: null, conflicts: [], timelineVersion: 1 };
+        history: [], doneStages: [], deepDoneStages: [], settings: createDefaultFactSettings(), lastRunAt: null, lastIntegratedFloor: -1, integrated: {}, lastActivityAt: null, conflicts: [], timelineVersion: 1 };
 }
 
 const text = (value, max = 4000) => String(value ?? '').replace(/\r\n/g, '\n').trim().slice(0, max);
@@ -84,7 +85,7 @@ export function normalizeFactSettings(value) {
     // number someone set (an imported configuration) stays as a fixed budget.
     const budgetAuto = version >= 3 ? source.budgetAuto !== false : !(Number(source.budgetChars) && Number(source.budgetChars) !== 6000);
     const depth = source.injectDepth === '' || source.injectDepth == null ? NaN : Number(source.injectDepth);
-    return { version: factSettingsVersion, enabled: version >= 2 ? !!source.enabled : defaults.enabled, auto: source.auto !== false, review: !!source.review,
+    return { version: factSettingsVersion, enabled: version >= 2 ? !!source.enabled : defaults.enabled, auto: source.auto !== false, deepAuto: source.deepAuto !== false, review: !!source.review,
         everySummaries: number('everySummaries', 1, 50), idleMinutes: Math.max(0, Math.min(240, Number(source.idleMinutes ?? defaults.idleMinutes) || 0)),
         budgetAuto, budgetRatio: number('budgetRatio', 1, 30),
         budgetChars: number('budgetChars', 500, 60000), maxCards: number('maxCards', 5, 200), recentFloors: number('recentFloors', 1, 50),
@@ -240,6 +241,10 @@ export function normalizeFacts(value) {
             updatedAt: typeof reflection.updatedAt === 'string' ? reflection.updatedAt : null },
         history: (Array.isArray(source.history) ? source.history : []).filter(entry => entry && typeof entry === 'object' && typeof entry.id === 'string').slice(-60),
         doneStages: [...new Set((Array.isArray(source.doneStages) ? source.doneStages : []).filter(hash => typeof hash === 'string'))],
+        // Stage summaries already swept by 深度整理; null on chats from before v1.45 so existing chapters are seeded once without triggering old sweeps.
+        deepDoneStages: Array.isArray(source.deepDoneStages)
+            ? [...new Set(source.deepDoneStages.filter(hash => typeof hash === 'string' && hash))]
+            : null,
         settings: normalizeFactSettings(source.settings),
         lastRunAt: typeof source.lastRunAt === 'string' ? source.lastRunAt : defaults.lastRunAt,
         // How far the consolidation has read, as a floor: shown to the user, and the reference point for material
@@ -376,7 +381,7 @@ const cleanIncoming = (kind, fields) => {
 // true then. A card's status changes only through `retired` / `revived`, never because the card was mentioned.
 // `mentionFloors(card)`: the floors of this result's material that mention the card (the controller reads the
 // summaries); they go onto the card and the changes in its 经过.
-export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash = null, taskId = null, floorFrom = null, floorTo = null, sources = [], mentionFloors = null, now = new Date().toISOString(), overrideUser = false } = {}) {
+export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash = null, deepStages = [], taskId = null, floorFrom = null, floorTo = null, sources = [], mentionFloors = null, now = new Date().toISOString(), overrideUser = false } = {}) {
     const floorBefore = facts.lastIntegratedFloor ?? -1;
     const from = Number.isInteger(floorFrom) ? floorFrom : Number.isInteger(floorTo) ? floorTo : null;
     // Material older than what the field already says: its last floor is before the floor the field holds from.
@@ -594,6 +599,10 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
     }
     if (reflectionChanged) facts.reflection.updatedAt = now;
     if (stageHash && !facts.doneStages.includes(stageHash)) facts.doneStages.push(stageHash);
+    const sweptStages = (Array.isArray(deepStages) ? deepStages : []).filter(hash => typeof hash === 'string' && hash);
+    if (sweptStages.length) {
+        facts.deepDoneStages = [...new Set([...(Array.isArray(facts.deepDoneStages) ? facts.deepDoneStages : []), ...sweptStages])];
+    }
     if (Number.isInteger(floorTo) && floorTo > floorBefore) facts.lastIntegratedFloor = floorTo;
     const read = (Array.isArray(sources) ? sources : []).filter(source => source && typeof source.hash === 'string' && source.hash)
         .map(source => ({ hash: source.hash, revision: String(source.revision ?? ''), floorEnd: Number.isInteger(source.floorEnd) ? source.floorEnd : null }));
@@ -602,7 +611,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         for (const source of read) facts.integrated[source.hash] = source.revision;
     }
     facts.lastRunAt = now;
-    if (!changes.length && !reflectionChanged && !read.length && !stageHash && !conflictIds.length && !pastIds.size) return null;
+    if (!changes.length && !reflectionChanged && !read.length && !stageHash && !sweptStages.length && !conflictIds.length && !pastIds.size) return null;
     facts.revision += 1;
     for (const change of changes) {
         const card = facts.cards.find(item => item.id === change.cardId);
@@ -622,7 +631,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         const meta = change.metaBefore;
         if (meta) for (const key of ['aliases', 'triggers', 'triggersBy', 'asOf', 'statusBy', 'sourceStage', 'floors']) if (JSON.stringify(meta[key] ?? null) === JSON.stringify(card[key] ?? null)) delete meta[key];
     }
-    const entry = { id: entryId, at: now, trigger, stageHash, taskId, changes,
+    const entry = { id: entryId, at: now, trigger, stageHash, ...(sweptStages.length ? { deepStages: sweptStages } : {}), taskId, changes,
         floorBefore, floorFrom: from, floorTo: Number.isInteger(floorTo) ? floorTo : null, sources: read, conflicts: conflictIds,
         reflectionBefore, reflectionAfter: reflectionChanged ? { ...facts.reflection } : null, warnings, undone: false };
     facts.history.push(entry);
@@ -660,6 +669,10 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
     for (const card of facts.cards) if (card.timeline?.some(item => item.entryId === entry.id)) card.timeline = card.timeline.filter(item => item.entryId !== entry.id);
     if (entry.reflectionAfter) facts.reflection = { ...entry.reflectionBefore };
     if (entry.stageHash) facts.doneStages = facts.doneStages.filter(hash => hash !== entry.stageHash);
+    if (entry.deepStages?.length && Array.isArray(facts.deepDoneStages)) {
+        const drop = new Set(entry.deepStages);
+        facts.deepDoneStages = facts.deepDoneStages.filter(hash => !drop.has(hash));
+    }
     if (Number.isInteger(entry.floorBefore) && entry.floorTo != null) facts.lastIntegratedFloor = entry.floorBefore;
     if (facts.integrated) for (const source of entry.sources || []) delete facts.integrated[source.hash];
     if (entry.conflicts?.length) facts.conflicts = (facts.conflicts || []).filter(item => !entry.conflicts.includes(item.id));

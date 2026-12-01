@@ -148,3 +148,81 @@ export function buildFactsPrompt(facts, material, { template = defaultFactsPromp
     if (!String(template || '').includes('{{material}}')) prompt += `\n\n材料：\n${replacements.material}`;
     return { prompt: [timeContext, prompt].filter(Boolean).join('\n\n'), systemPrompt: factsSystemPrompt, cardIds: relevant.map(card => card.id) };
 }
+
+export const defaultDeepFactsPrompt = `你是剧情剪辑台的全局记忆对账器（深度整理）。下面是一段阶段总结背景，以及目前记录的全部在场事实卡片。请对整套卡片做一次全局对账、合卡与瘦身。
+
+规则：
+- 只输出需要合并、退场、修正或精简的内容；没问题、没变化的卡片和字段一律不要输出。
+- 合并重复与马甲（merge）：检查全部卡片，早期代称、马甲或重复建卡经剧情确认与另一张同类型卡是同一对象时，写进 "merge":[{"into":"保留卡名","from":"被并入卡名"}]；拿不准是否同一人时写进 conflicts（field 填“身份”）。
+- 清退龙套与一次性杂物（retired）：早已离场、“最后提及”远早于当前楼层、且不牵涉任何未了线索的路人或一次性道具，把名字写进 retired（数据保留，以后点名仍能找回）；主要角色、重要关系与核心设定不要退场。
+- 消除时间腐败与精简（cards）：把卡片里残留的“昨天、明晚、三天前、正在做某动作”等过期字眼按当前进展修正或改成楼层锚点；标了"请精简"的字段压缩到字数内（留【】标记）；标了"用户填写"的字段不动。已在剧情里兑现或失效的未了线索，把状态改为 已了 或 失效。
+- 补充触发词（triggers）：名字不常被直呼的设定、线索、物品，可补 2–4 个场景触发词（聊到这些词时应想起它，非别名）。
+- 场记反思（reflection）：各一两句，没变留空——mainline 当前主线，arcs 人物弧线变化，tensions 当前关键信息差（谁还被瞒着什么重要事；已揭开写 null）；推测标【推测】。便签（note）只读勿改。
+- 只输出一个 <factCards> JSON 块，不要解释或代码围栏。
+
+字段说明：
+{{fields}}
+
+当前反思：
+{{reflection}}
+
+全部在场卡片（JSON）：
+{{cards}}
+
+未了的线索：
+{{threads}}
+
+用户便签：
+{{notes}}
+
+近期阶段背景：
+{{material}}
+
+输出格式：
+<factCards>
+{"cards":[{"kind":"person","name":"姓名","fields":{"处境":"修正后的现状"},"triggers":["场景词"]}],"merge":[{"into":"保留名","from":"旧卡名"}],"retired":[],"revived":[],"conflicts":[],"reflection":{"mainline":"","arcs":"","tensions":""}}
+</factCards>`;
+
+export const deepFactsSystemPrompt = '你是剧情剪辑台的全局记忆对账器。请核对全部在场事实卡片，合并确认同体的重复/马甲卡，退场早已离场且无伏笔的龙套与杂物，清理残留的相对时间和超长字段，更新信息差与主线反思。只输出有变化的部分，输出一个 <factCards> JSON 块，不要解释或代码围栏。';
+
+const deepCardsBudget = 12000;
+
+function cardForDeepPrompt(card) {
+    const base = cardForPrompt(card);
+    const last = latestFloor(card);
+    if (last >= 0) base['最后提及'] = `第 ${last} 楼`;
+    return base;
+}
+
+export function buildDeepFactsPrompt(facts, material, { currentFloor = facts.lastIntegratedFloor, timeContext = '' } = {}) {
+    const active = facts.cards.filter(card => card.status === 'active' && card.kind !== 'note')
+        .sort((a, b) => overlongFields(b).length - overlongFields(a).length || latestFloor(b) - latestFloor(a));
+    let used = 0;
+    const fits = item => { const length = JSON.stringify(item).length; if (used && used + length > deepCardsBudget) return false; used += length; return true; };
+    const shown = active.map(card => {
+        const whole = cardForDeepPrompt(card);
+        if (fits(whole)) return whole;
+        const brief = briefCard(card);
+        const last = latestFloor(card);
+        if (last >= 0) brief['最后提及'] = `第 ${last} 楼`;
+        return brief;
+    });
+    const openThreads = facts.cards.filter(isOpenThread)
+        .sort((a, b) => latestFloor(b) - latestFloor(a));
+    const threadRow = card => `- ${card.name}${card.fields.内容 ? `：${clip(card.fields.内容, 40)}` : ''}${card.fields.参与者 ? `（${clip(card.fields.参与者, 30)}）` : ''}`;
+    const notes = facts.cards.filter(card => card.status === 'active' && card.kind === 'note' && card.fields.内容);
+    const reflection = ['mainline', 'arcs', 'tensions'].filter(key => facts.reflection[key])
+        .map(key => `${{ mainline: '主线', arcs: '弧线', tensions: '信息差' }[key]}：${facts.reflection[key]}`).join('\n') || '（还没有）';
+    const replacements = {
+        fields: describeFactFields(),
+        reflection,
+        cards: shown.length ? `[\n${shown.map(item => JSON.stringify(item)).join(',\n')}\n]` : '（暂无在场卡片）',
+        threads: openThreads.length ? openThreads.slice(0, threadRows).map(threadRow).join('\n') : '（没有未了线索）',
+        notes: notes.length ? notes.map(card => `- ${card.name}：${card.fields.内容}`).join('\n') : '（无）',
+        material: String(material || '').trim() || '（暂无阶段总结，请仅对现有卡片做去重、精简与过期清理）',
+    };
+    let prompt = defaultDeepFactsPrompt;
+    for (const [key, value] of Object.entries(replacements)) prompt = prompt.replaceAll(`{{${key}}}`, value);
+    const header = [timeContext, Number.isInteger(currentFloor) && currentFloor >= 0 ? `当前已整理至：第 ${currentFloor} 楼` : ''].filter(Boolean).join('\n');
+    return { prompt: [header, prompt].filter(Boolean).join('\n\n'), systemPrompt: deepFactsSystemPrompt, cardIds: active.map(card => card.id) };
+}

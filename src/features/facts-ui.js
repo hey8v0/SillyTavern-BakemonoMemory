@@ -16,13 +16,16 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
     const field = (name, label, value, { rows = 2, hint = '' } = {}) => `<label class="rp-edit-field"><span>${esc(label)}${hint ? ` <small>${esc(hint)}</small>` : ''}</span><textarea rows="${rows}" data-facts-field="${esc(name)}" spellcheck="false">${esc(value || '')}</textarea></label>`;
     const when = value => value ? new Date(value).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
     const floorNo = value => `#${String(value).padStart(3, '0')}`;
-    const triggerLabel = { facts: '自动整理', manual: '手动整理', review: '审阅后应用', user: '你的修改', import: '导入' };
+    const triggerLabel = { facts: '自动整理', manual: '手动整理', deep: '阶段深度整理', deep_manual: '手动深度整理', review: '审阅后应用', user: '你的修改', import: '导入' };
     const label = (zh, en) => `<span class="rp-label">${esc(zh)} · ${esc(en)}</span>`;
 
-    // The slate: four numbers that say where things stand, one line of cadence, and the one button.
+    // The slate: four numbers that say where things stand, one line of cadence, and the live working-buffer status.
     function renderSlate(state, facts) {
         const pending = controller.pendingSummaries(state).length;
-        const queued = (state.taskQueue || []).filter(task => task.kind === 'facts' && ['queued', 'running'].includes(task.status)).length;
+        const buffered = controller.unconsolidatedSummaries?.(state).length || 0;
+        const openTasks = (state.taskQueue || []).filter(task => task.kind === 'facts' && ['queued', 'running'].includes(task.status));
+        const queued = openTasks.length;
+        const deepRunning = openTasks.some(task => task.metadata?.factsDeep);
         const held = (state.drafts || []).filter(draft => draft.kind === 'facts').length;
         const open = controller.openConflicts?.(state).length || 0;
         const total = facts.cards.filter(card => card.status === 'active' && card.kind !== 'note').length;
@@ -35,19 +38,25 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
         ];
         const settings = facts.settings;
         const cadence = !settings.enabled ? '没在记录。打开后，每攒够几条剧情摘要就把人物、关系、物品和线索整理成卡片'
-            : !settings.auto ? '自动整理已关，需要时点“整理事实”'
-            : `每攒够 ${settings.everySummaries} 条摘要自动整理${settings.idleMinutes ? `，空闲 ${settings.idleMinutes} 分钟也整理` : ''}${settings.review ? '，结果先进待确认' : ''}`;
-        const right = queued ? '正在整理…' : held ? '整理结果等你确认' : pending && settings.enabled && settings.auto && pending < settings.everySummaries ? `再攒 <b>${settings.everySummaries - pending}</b> 条就整理` : '';
+            : !settings.auto ? '自动整理已关，未归档的新摘要仍会实时跟进；需要时点“整理事实”或“深度整理”'
+            : `每攒够 ${settings.everySummaries} 条摘要自动整理${settings.idleMinutes ? ` · 空闲 ${settings.idleMinutes} 分钟补齐` : ''}${settings.deepAuto ? ' · 阶段后深度整理' : ''}${settings.review ? ' · 先进待确认' : ''}`;
+        const countdown = pending && settings.enabled && settings.auto && pending < settings.everySummaries ? `再攒 <b>${settings.everySummaries - pending}</b> 条归入卡片` : '';
+        const liveHint = buffered && settings.enabled ? `<b>${buffered}</b> 条新摘要已实时缓冲` : '';
+        const right = queued ? (deepRunning ? '正在深度整理…' : '正在整理…')
+            : held ? '整理结果等你确认'
+            : [liveHint, countdown].filter(Boolean).join(' · ');
         return `<section class="rp-slate"><div class="rp-slate-grid is-four">${cells.join('')}</div>
             <div class="rp-slate-foot"><span>${esc(cadence)}</span>${right ? `<span>${right}</span>` : ''}</div></section>`;
     }
 
     function renderControls(state, facts) {
         const pending = controller.pendingSummaries(state).length;
+        const activeCount = facts.cards.filter(card => card.status === 'active' && card.kind !== 'note').length;
         const queued = (state.taskQueue || []).some(task => task.kind === 'facts' && ['queued', 'running'].includes(task.status));
         const latest = [...facts.history].reverse().find(item => !item.undone && item.trigger !== 'user');
-        if (!facts.settings.enabled) return `<div class="rp-controls">${button('enable', '开始记录剧情事实', '', true)}<span class="rp-cost is-paid">之后每次整理 +1 次请求</span></div>`;
-        return `<div class="rp-controls">${button('run', pending ? `整理事实（${pending} 条摘要）` : '整理事实', pending && !queued ? '' : 'disabled', true)}<span class="rp-cost is-paid">+1 次请求</span>
+        if (!facts.settings.enabled) return `<div class="rp-controls"><span class="rp-btn-group">${button('enable', '开始记录剧情事实', '', true)}<span class="rp-cost is-paid">之后每次整理 +1 次请求</span></span></div>`;
+        return `<div class="rp-controls"><span class="rp-btn-group">${button('run', pending ? `整理事实（${pending} 条摘要）` : '整理事实', pending && !queued ? '' : 'disabled', true)}<span class="rp-cost is-paid">+1 次请求</span></span>
+            <span class="rp-btn-group">${button('run-deep', '深度整理', activeCount && !queued ? 'title="全局合并重复卡片、退场龙套并清理过期状态"' : 'disabled title="全局合并重复卡片、退场龙套并清理过期状态"')}<span class="rp-cost is-paid">+1 次请求</span></span>
             ${latest ? link('undo', '撤回上一次') : ''}</div>`;
     }
 
@@ -73,11 +82,11 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
     function renderLastRequest(state) {
         const last = controller.lastRequest?.(state);
         if (!last) return '';
-        const where = last.floorTo == null ? '' : `（第 ${last.floorFrom === last.floorTo ? last.floorTo : `${last.floorFrom}–${last.floorTo}`} 楼）`;
+        const where = last.deep || last.floorTo == null ? '' : `（第 ${last.floorFrom === last.floorTo ? last.floorTo : `${last.floorFrom}–${last.floorTo}`} 楼）`;
         const numbers = last.estimated
             ? `输入约 ${number(last.input)} 字${last.output ? ` · 输出约 ${number(last.output)} 字` : ''}（接口没有返回 token 用量）`
             : `输入 ${number(last.input)} · 输出 ${number(last.output)}${last.reasoning ? `（思考 ${number(last.reasoning)}）` : ''} token`;
-        return `<p class="rp-note">上次整理${esc(where)}${last.status === 'failed' ? '没有保存' : ''}：${esc(numbers)}</p>`;
+        return `<p class="rp-note">${last.deep ? '上次深度整理' : '上次整理'}${esc(where)}${last.status === 'failed' ? '没有保存' : ''}：${esc(numbers)}</p>`;
     }
 
     // How much may go in each round: a share of the model's context, or a fixed number.
@@ -92,29 +101,30 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
                 : numberRow('budgetChars', '每轮最多注入多少字', '中文大约一字一 token，最多 60,000', settings.budgetChars, 500, 60000)}`;
     }
 
-    // What the last round injected: which cards went in full, in one line, by name only, or not at all.
+    // What the last round injected: which cards went in full, in one line, by name only, or not at all, plus live buffered summaries.
     function renderInjection(state) {
         const plan = controller.lastInjection?.(state);
-        if (!plan || !(plan.full.length + plan.short.length + plan.named.length + plan.dropped.length)) return '';
+        if (!plan || !(plan.full.length + plan.short.length + plan.named.length + plan.dropped.length + (plan.buffered || 0))) return '';
         const groups = [['完整', plan.full], ['一行', plan.short], ['只列名字', plan.named], ['没放进去', plan.dropped]].filter(([, list]) => list.length);
-        const counts = groups.map(([label, list]) => `${label} ${list.length}`).join(' · ');
+        const counts = [...groups.map(([label, list]) => `${label} ${list.length}`), ...(plan.buffered ? [`近期动态 ${plan.buffered} 条`] : [])].join(' · ');
         return `<details class="rp-set-details" data-facts-injection><summary>这一轮注入<small>${esc(number(plan.used))} / ${esc(number(plan.budget))} 字 · ${esc(counts)}</small></summary>
-            <dl class="rp-facts">${groups.map(([label, list]) => `<dt>${esc(label)}</dt><dd>${esc(list.join('、'))}</dd>`).join('')}</dl>
+            <dl class="rp-facts">${groups.map(([label, list]) => `<dt>${esc(label)}</dt><dd>${esc(list.join('、'))}</dd>`).join('')}${plan.buffered ? `<dt>近期动态</dt><dd>已实时附带 ${plan.buffered} 条尚未归入卡片的新摘要</dd>` : ''}</dl>
             ${plan.over ? '<p class="rp-note">便签和主线已经超过预算，卡片都没放进去；调大注入量，或精简便签。</p>' : ''}</details>`;
     }
 
     function renderSettings(state, facts) {
         const settings = facts.settings;
         const budget = controller.injectionBudget?.(state);
-        const summary = [`每 ${settings.everySummaries} 条`, settings.idleMinutes ? `空闲 ${settings.idleMinutes} 分钟` : '不按空闲', settings.review ? '先审再用' : '',
+        const summary = [`每 ${settings.everySummaries} 条`, settings.idleMinutes ? `空闲 ${settings.idleMinutes} 分钟` : '不按空闲', settings.deepAuto ? '阶段深度整理' : '', settings.review ? '先审再用' : '',
             budget ? `注入至多 ${number(budget.chars)} 字` : '', settings.injectReflection ? '' : '不注入反思'].filter(Boolean).join(' · ');
         return `<details class="rp-set-details" data-facts-settings ${nav(state).settings ? 'open' : ''}><summary>设置<small>${esc(summary)}</small></summary>
             <div class="rp-set-list">${switchRow('enabled', '记录剧情事实', '关掉后不再整理，也不注入；已有卡片保留', settings.enabled)}
-            ${switchRow('auto', '自动整理', '攒够一批摘要就整理一次，每次 1 次请求', settings.auto)}
-            ${numberRow('everySummaries', '每攒几条摘要整理一次', '越小越新鲜、请求越多；最新一楼会等下一条消息后再算', settings.everySummaries, 1, 50)}
+            ${switchRow('auto', '自动整理', '攒够一批摘要就整理一次，每次 1 次请求；未到一批时新摘要会先实时缓冲进提示词', settings.auto)}
+            ${numberRow('everySummaries', '每攒几条摘要整理一次', '未整理的摘要会实时缓冲不掉队；调大更省请求，最新一楼等下一条消息后再算', settings.everySummaries, 1, 50)}
             ${numberRow('idleMinutes', '空闲几分钟后把剩下的整理掉', '0 表示不按空闲整理', settings.idleMinutes, 0, 240)}
+            ${switchRow('deepAuto', '阶段总结后深度整理', '每存下一章阶段总结，全局合并重复卡、退场龙套并清理过期状态（每次 +1 次请求）', settings.deepAuto)}
             ${switchRow('review', '先审再用', '整理结果先进“待确认”，看过改了什么再应用', settings.review)}
-            ${switchRow('injectReflection', '把主线与伏笔一起注入', '卡片之外，再给模型一段当前主线和未回收的伏笔', settings.injectReflection)}
+            ${switchRow('injectReflection', '把主线与伏笔一起注入', '卡片之外，再给模型一段当前主线、伏笔与关键信息差', settings.injectReflection)}
             ${budgetRows(state, settings)}
             ${numberRow('injectDepth', '放在最新消息往前第几条', '默认 2，靠近最新消息。0 是最后面，999 放回聊天最前面', settings.injectDepth, 0, 999)}</div></details>`;
     }
@@ -131,7 +141,7 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
 
     function renderReflection(facts) {
         const threads = facts.cards.some(card => card.kind === 'thread') ? renderOpenThreads(facts.cards) : facts.reflection.threads;
-        const parts = [['主线', facts.reflection.mainline], ['伏笔', threads], ['弧线', facts.reflection.arcs]].filter(([, value]) => value);
+        const parts = [['主线', facts.reflection.mainline], ['伏笔', threads], ['弧线', facts.reflection.arcs], ['信息差', facts.reflection.tensions]].filter(([, value]) => value);
         if (!parts.length) return '';
         return `<section class="rp-sec"><div class="rp-sec-head"><h3>主线与伏笔 ${label('', 'REFLECTION').replace(' · ', '')}</h3></div>
             <dl class="rp-facts">${parts.map(([key, value]) => `<dt>${esc(key)}</dt><dd>${esc(value)}</dd>`).join('')}</dl></section>`;
@@ -280,6 +290,7 @@ export function createFactsUi({ documentRef: document, getState, controller, esc
             else if (action === 'view-cards') { current.view = 'cards'; show(); }
             else if (action === 'enable') { controller.updateSettings({ enabled: true }); show(); }
             else if (action === 'run') { target.disabled = true; await controller.runManual(); refresh(); }
+            else if (action === 'run-deep') { target.disabled = true; await controller.runDeepManual(); refresh(); }
             else if (action === 'undo') { await controller.undoLast(); refresh(); }
             else if (action === 'conflict-accept' || action === 'conflict-dismiss') {
                 controller.resolveConflict(target.closest('[data-facts-conflict]')?.dataset.factsConflict, action === 'conflict-accept' ? 'accept' : 'dismiss');

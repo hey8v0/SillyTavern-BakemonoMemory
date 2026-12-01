@@ -3271,6 +3271,7 @@ details[open] > summary > .bakemono-memory-help-trigger {
 #bakemono-workbench-root .rp-core-ui .rp-chevron { color: var(--rp-faint); transition: transform .25s var(--bk-ease, ease); }
 #bakemono-workbench-root .rp-core-ui .rp-more .rp-chevron { color: inherit; }
 #bakemono-workbench-root .rp-core-ui .rp-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 14px; }
+#bakemono-workbench-root .rp-core-ui .rp-btn-group { display: inline-flex; align-items: center; gap: 8px; }
 
 /* tabs, flash messages, notices */
 #bakemono-workbench-root .rp-core-ui .rp-tabs { display: flex; gap: 24px; margin: 0 0 18px; border-bottom: 1px solid var(--rp-rule); }

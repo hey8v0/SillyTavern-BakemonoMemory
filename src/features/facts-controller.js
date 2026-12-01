@@ -2,7 +2,7 @@ import { applyFactsUpdate, cardMentions, cardTriggerHits, createCard, injectionB
 import { parseFactCards } from '../facts/parser.js';
 import { summarizeFactsChanges } from '../facts/diff.js';
 import { buildLegacyImport, importCards } from '../facts/migration.js';
-import { buildFactsPrompt, effectiveFactsPrompt } from '../facts/prompt.js';
+import { buildDeepFactsPrompt, buildFactsPrompt, effectiveFactsPrompt } from '../facts/prompt.js';
 import { storyTimeContext as defaultStoryTimeContext } from '../memory/story-state.js';
 import { getHash } from '../shared/text.js';
 
@@ -72,6 +72,10 @@ export function createFactsController({
                 for (const entry of summaryEntries(state)) if (entry.floorEnd <= current.lastIntegratedFloor) current.integrated[entry.item.hash] = entry.revision;
             }
         }
+        // Pre-v1.45 chats have no deepDoneStages: mark already-saved stage summaries once so loading an old chat never triggers sweeps on old chapters.
+        if (current.deepDoneStages == null && isChatReady()) {
+            current.deepDoneStages = [...new Set((state.stageSummaries || []).map(stage => stage?.hash).filter(Boolean))];
+        }
         // Cards from before v1.36.0 get their 经过 from the history already there, once.
         if (current.timelineVersion !== 1) seedTimelines(current);
         return current;
@@ -138,9 +142,28 @@ export function createFactsController({
     }
 
     const batchSignature = entries => JSON.stringify(entries.map(entry => [entry.item.hash, entry.revision]));
-    // What the task queue compares before and after the request: the summaries the task read, at their text version.
-    // A summary edited or removed meanwhile makes the result stale.
+    function heldDeepStages(state) {
+        const held = new Set();
+        for (const task of state.taskQueue || []) {
+            if (task.kind === blockTypes.FACTS && ['queued', 'running'].includes(task.status)) for (const hash of task.metadata?.factsDeepStages || []) held.add(hash);
+        }
+        for (const draft of state.drafts || []) if (draft.kind === blockTypes.FACTS) for (const hash of draft.metadata?.factsDeepStages || []) held.add(hash);
+        return held;
+    }
+    function pendingDeepStages(state = getState()) {
+        const current = facts(state);
+        if (!Array.isArray(current.deepDoneStages)) return [];
+        const done = new Set(current.deepDoneStages), held = heldDeepStages(state);
+        return (state.stageSummaries || [])
+            .filter(stage => stage?.hash && stage.content && !done.has(stage.hash) && !held.has(stage.hash) && summaryStatus(state, stage)?.valid !== false)
+            .sort((a, b) => Math.max(-1, ...floorsOf(a)) - Math.max(-1, ...floorsOf(b)));
+    }
+    // What the task queue compares before and after the request: the summaries (or stage summaries for 深度整理) the task read.
     function sourceSignature(task, state = getState()) {
+        if (task.metadata?.factsDeep) {
+            const stages = new Map((state.stageSummaries || []).map(stage => [stage.hash, revisionOf(stage)]));
+            return JSON.stringify((task.metadata?.factsDeepStages || []).map(hash => [hash, stages.get(hash) ?? null]));
+        }
         const byHash = new Map(summaryEntries(state).map(entry => [entry.item.hash, entry.revision]));
         return JSON.stringify((task.sourceHashes || []).map(hash => [hash, byHash.get(hash) ?? null]));
     }
@@ -184,9 +207,9 @@ export function createFactsController({
     }
 
     // What one result would change, computed on a copy; shown in 待确认 when results are held for review.
-    function previewUpdate(current, parsed, { floorFrom = null, floorTo = null, taskId = null, sources = [] } = {}) {
+    function previewUpdate(current, parsed, { floorFrom = null, floorTo = null, taskId = null, sources = [], deepStages = [] } = {}) {
         const copy = structuredClone(current);
-        return applyFactsUpdate(copy, parsed, { trigger: 'review', floorFrom, floorTo, taskId, sources, now: now() }) || { changes: [], warnings: [], reflectionAfter: null, floorTo, sources };
+        return applyFactsUpdate(copy, parsed, { trigger: 'review', floorFrom, floorTo, taskId, sources, deepStages, now: now() }) || { changes: [], warnings: [], reflectionAfter: null, floorTo, sources, deepStages };
     }
 
     // The floors of a result's material that mention or trigger a card, read from the summaries themselves.
@@ -315,9 +338,95 @@ export function createFactsController({
         return maybeRun({ trigger: 'idle' });
     }
 
-    // A summary saved through the plugin (per-turn, inline, backfill, stage) may complete a batch.
-    function onSummaryCommitted() {
-        return maybeRun({ trigger: 'auto' });
+    // A summary saved through the plugin (per-turn, inline, backfill, stage) may complete a batch or trigger a global deep sweep.
+    function enqueueDeep(state, { trigger = 'deep', stages = [] } = {}) {
+        const current = facts(state), settings = current.settings;
+        const activeCards = current.cards.filter(card => card.status === 'active' && card.kind !== 'note');
+        if (!activeCards.length) return null;
+        const contextStages = stages.length ? stages
+            : (state.stageSummaries || []).filter(stage => stage?.hash && stage.content && summaryStatus(state, stage)?.valid !== false).slice(-2);
+        const pieces = [];
+        let used = 0;
+        for (const stage of [...contextStages].reverse()) {
+            const plain = getBlockPlainText(stage.content).trim();
+            if (!plain) continue;
+            if (pieces.length && used + plain.length + 2 > settings.materialChars) break;
+            const floors = floorsOf(stage);
+            const range = !floors.length ? '' : Math.min(...floors) === Math.max(...floors) ? `第 ${floors[0]} 楼` : `第 ${Math.min(...floors)}–${Math.max(...floors)} 楼`;
+            used += plain.length + 2;
+            pieces.unshift(`${range ? `${range}阶段总结：\n` : ''}${plain}`);
+        }
+        if (!pieces.length) {
+            const recent = summaryEntries(state).filter(entry => summaryStatus(state, entry.item)?.valid !== false)
+                .sort((a, b) => a.floorEnd - b.floorEnd).slice(-8);
+            for (const entry of recent) {
+                const plain = getBlockPlainText(entry.item.content).trim();
+                if (plain) pieces.push(`第 ${entry.floorStart === entry.floorEnd ? entry.floorEnd : `${entry.floorStart}–${entry.floorEnd}`} 楼：${plain}`);
+            }
+        }
+        const deepStages = stages.map(stage => stage.hash);
+        const signature = `deep:${JSON.stringify(deepStages.map(hash => [hash, revisionOf(stages.find(item => item.hash === hash) || {})]))}`;
+        const horizon = current.lastIntegratedFloor >= 0 ? current.lastIntegratedFloor : null;
+        const { prompt, systemPrompt, cardIds } = buildDeepFactsPrompt(current, pieces.join('\n\n'), {
+            currentFloor: current.lastIntegratedFloor,
+            timeContext: storyTimeContext(state),
+        });
+        const task = enqueueSummaryTask({
+            kind: blockTypes.FACTS,
+            label: `深度整理 · 全局对账（${activeCards.length} 张卡片）`,
+            prompt, systemPrompt,
+            sourceHashes: [],
+            sourceStageHashes: deepStages,
+            sourceMessageIds: [...new Set(contextStages.flatMap(floorsOf))].sort((a, b) => a - b),
+            trigger: trigger === 'deep_manual' ? 'facts_deep_manual' : 'facts_deep',
+            metadata: { factsDeep: true, factsDeepStages: deepStages, factsFloorFrom: horizon, factsFloorTo: horizon, factsCardIds: cardIds, factsBatch: signature, promptChars: prompt.length + String(systemPrompt || '').length },
+            silent: trigger !== 'deep_manual',
+        });
+        if (task && getState() === state) saveState();
+        return task;
+    }
+
+    function maybeRunDeep({ exceptTaskId = null } = {}) {
+        if (!isChatReady()) return null;
+        const state = getState();
+        const current = facts(state), settings = current.settings;
+        if (!settings.enabled || !settings.auto || !settings.deepAuto || hasOpenTask(state, exceptTaskId)) return null;
+        if (!current.cards.some(card => card.status === 'active' && card.kind !== 'note')) return null;
+        const stages = pendingDeepStages(state);
+        if (!stages.length) return null;
+        const signature = `deep:${JSON.stringify(stages.map(stage => [stage.hash, revisionOf(stage)]))}`;
+        if (failures(state, signature) >= maxAutoFailures || overLimit(state, signature)) return null;
+        return enqueueDeep(state, { trigger: 'deep', stages });
+    }
+
+    function onSummaryCommitted(summary) {
+        const shallow = maybeRun({ trigger: 'auto' });
+        if (shallow) return shallow;
+        if (summary?.type === blockTypes.STAGE) return maybeRunDeep();
+        return null;
+    }
+
+    async function runDeepManual() {
+        const state = getState();
+        const current = facts(state);
+        if (!current.settings.enabled) {
+            toastr.info?.('先在这一页打开"记录剧情事实"。', '剧情剪辑台');
+            return null;
+        }
+        if (hasOpenTask(state)) { toastr.info?.('已经有一个整理任务在队列里。', '剧情剪辑台'); return null; }
+        const activeCount = current.cards.filter(card => card.status === 'active' && card.kind !== 'note').length;
+        if (!activeCount) {
+            toastr.info?.('还没有在场卡片可以做深度整理，先整理一批剧情摘要吧。', '剧情剪辑台');
+            return null;
+        }
+        const stages = pendingDeepStages(state);
+        const task = enqueueDeep(state, { trigger: 'deep_manual', stages });
+        if (task && getState() === state) {
+            const message = `已加入深度整理：全局核对 ${activeCount} 张在场卡片（合并重复、退场龙套、清理过期状态）。`;
+            renderWorkbenchScope(workbenchRenderScopes.DRAFTS, message);
+            toastr.info?.(message, '剧情剪辑台');
+        }
+        return task;
     }
 
     // 整理事实 by hand: up to maxBatch now; the rest follows batch by batch through the queue (pause the queue to stop),
@@ -355,31 +464,37 @@ export function createFactsController({
         const floorTo = Number.isInteger(task.metadata?.factsFloorTo) ? task.metadata.factsFloorTo : null;
         const floorFrom = Number.isInteger(task.metadata?.factsFloorFrom) ? task.metadata.factsFloorFrom : null;
         const sources = Array.isArray(task.metadata?.factsSources) ? task.metadata.factsSources : [];
+        const deepStages = Array.isArray(task.metadata?.factsDeepStages) ? task.metadata.factsDeepStages : [];
+        const isDeep = !!task.metadata?.factsDeep;
         const remaining = Number(task.metadata?.factsRemaining) || 0;
         if (current.settings.review && createDraft) {
-            const preview = previewUpdate(current, parsed, { floorFrom, floorTo, taskId: task.id, sources });
-            const draft = createDraft({ kind: blockTypes.FACTS, content: rawResult, sourceHashes: task.sourceHashes || [], sourceMessageIds: [], prompt: task.prompt,
-                trigger: task.trigger, metadata: { factsFloorFrom: floorFrom, factsFloorTo: floorTo, factsSources: sources, factsPreview: preview, factsRevision: current.revision, suggestedTitle: task.label, lockTitle: true } });
+            const preview = previewUpdate(current, parsed, { floorFrom, floorTo, taskId: task.id, sources, deepStages });
+            const draft = createDraft({ kind: blockTypes.FACTS, content: rawResult, sourceHashes: task.sourceHashes || [], sourceStageHashes: deepStages, sourceMessageIds: [], prompt: task.prompt,
+                trigger: task.trigger, metadata: { factsDeep: isDeep, factsDeepStages: deepStages, factsFloorFrom: floorFrom, factsFloorTo: floorTo, factsSources: sources, factsPreview: preview, factsRevision: current.revision, suggestedTitle: task.label, lockTitle: true } });
             task.metadata = { ...(task.metadata || {}), factsDraftId: draft.id, factsChanges: preview.changes.length };
             saveState();
-            renderWorkbenchScope(workbenchRenderScopes.DRAFTS, `整理结果已进入待确认：${summarizeFactsChanges(preview)}。${remaining ? `还有 ${remaining} 条摘要等这批确认后再整理。` : ''}`);
+            renderWorkbenchScope(workbenchRenderScopes.DRAFTS, `${isDeep ? '深度整理' : '整理'}结果已进入待确认：${summarizeFactsChanges(preview)}。${remaining ? `还有 ${remaining} 条摘要等这批确认后再整理。` : ''}`);
             return draft;
         }
-        const entry = applyFactsUpdate(current, parsed, { trigger: task.trigger === 'facts_manual' ? 'manual' : 'facts', floorFrom, floorTo, taskId: task.id, sources, mentionFloors: mentionFloorsFor(state, sources), now: now() });
+        const entryTrigger = isDeep ? (task.trigger === 'facts_deep_manual' ? 'deep_manual' : 'deep') : (task.trigger === 'facts_manual' ? 'manual' : 'facts');
+        const entry = applyFactsUpdate(current, parsed, { trigger: entryTrigger, deepStages, floorFrom, floorTo, taskId: task.id, sources, mentionFloors: mentionFloorsFor(state, sources), now: now() });
         pruneIntegrated(current, summaryEntries(state).map(item => item.item.hash));
         task.metadata = { ...(task.metadata || {}), factsChanges: entry?.changes.length || 0, factsWarnings: entry?.warnings || [] };
         saveState();
         syncInjection();
-        const changed = entry?.changes.length || 0;
-        const created = entry?.changes.filter(change => change.created).length || 0;
-        const message = !changed && !entry?.reflectionAfter ? `整理完成：卡片没有变化（${sources.length} 条摘要已记为整理过）。`
-            : `整理完成：${created ? `新建 ${created} 张，` : ''}改动 ${changed - created} 张${entry.reflectionAfter ? '，反思已更新' : ''}。`;
+        const labelPrefix = isDeep ? '深度整理完成' : '整理完成';
+        const message = !entry?.changes.length && !entry?.reflectionAfter
+            ? (isDeep ? '深度整理完成：全局核对无须改动。' : `整理完成：卡片没有变化（${sources.length} 条摘要已记为整理过）。`)
+            : `${labelPrefix}：${summarizeFactsChanges(entry)}。`;
         renderWorkbenchScope(workbenchRenderScopes.DRAFTS, message);
         if (entry?.warnings.length) toastr.warning?.(entry.warnings.slice(0, 3).join('；'), '整理事实');
         // A backlog (an older chat, a long run with 整理 off) is worked through batch by batch, the way this one started.
         if (getState() !== state) return entry;
         if (task.trigger === 'facts_manual') { if (remaining > 0) runBatch('manual', { state, exceptTaskId: task.id }); }
-        else maybeRun({ trigger: task.trigger === 'facts_idle' ? 'idle' : 'auto', exceptTaskId: task.id });
+        else if (!isDeep) {
+            const next = maybeRun({ trigger: task.trigger === 'facts_idle' ? 'idle' : 'auto', exceptTaskId: task.id });
+            if (!next) maybeRunDeep({ exceptTaskId: task.id });
+        }
         return entry;
     }
 
@@ -410,6 +525,7 @@ export function createFactsController({
         const floorTo = Number.isInteger(draft.metadata?.factsFloorTo) ? draft.metadata.factsFloorTo : null;
         const floorFrom = Number.isInteger(draft.metadata?.factsFloorFrom) ? draft.metadata.factsFloorFrom : null;
         const sources = Array.isArray(draft.metadata?.factsSources) ? draft.metadata.factsSources : [];
+        const deepStages = Array.isArray(draft.metadata?.factsDeepStages) ? draft.metadata.factsDeepStages : [];
         const current = facts(state);
         const stale = staleSources(state, sources);
         if (stale) {
@@ -420,7 +536,7 @@ export function createFactsController({
             return null;
         }
         const revisionBefore = current.revision;
-        const entry = applyFactsUpdate(current, parsed, { trigger: 'review', floorFrom, floorTo, taskId: null, sources, mentionFloors: mentionFloorsFor(state, sources), now: now() });
+        const entry = applyFactsUpdate(current, parsed, { trigger: 'review', deepStages, floorFrom, floorTo, taskId: null, sources, mentionFloors: mentionFloorsFor(state, sources), now: now() });
         // The cards moved on while the result waited (another 整理, an edit): it was applied to the cards as they are now.
         if (entry && Number.isInteger(draft.metadata?.factsRevision) && draft.metadata.factsRevision !== revisionBefore) entry.warnings.push('卡片在审阅期间有改动，已按现在的卡片重新计算');
         pruneIntegrated(current, summaryEntries(state).map(item => item.item.hash));
@@ -491,10 +607,10 @@ export function createFactsController({
         const finished = (state.taskQueue || []).filter(task => task.kind === blockTypes.FACTS && ['done', 'failed'].includes(task.status));
         const task = finished.reduce((latest, item) => !latest || (Date.parse(item.updatedAt) || 0) >= (Date.parse(latest.updatedAt) || 0) ? item : latest, null);
         if (!task) return null;
-        const { usage, promptChars, replyChars, factsFloorFrom, factsFloorTo } = task.metadata || {};
+        const { usage, promptChars, replyChars, factsFloorFrom, factsFloorTo, factsDeep } = task.metadata || {};
         if (!usage && !Number(promptChars)) return null;
         return { status: task.status, floorFrom: factsFloorFrom ?? null, floorTo: factsFloorTo ?? null, input: usage?.input ?? (Number(promptChars) || 0), output: usage?.output ?? (Number(replyChars) || 0),
-            reasoning: usage?.reasoning || 0, estimated: !usage };
+            reasoning: usage?.reasoning || 0, estimated: !usage, ...(factsDeep ? { deep: true } : {}) };
     }
 
     function openConflicts(state = getState()) {
@@ -548,7 +664,7 @@ export function createFactsController({
         return current.settings;
     }
 
-    return { facts, pendingSummaries, unconsolidatedSummaries, enqueueBatch, runBatch, maybeRun, noteActivity, resume, onSummaryCommitted, runManual, handleTaskResult, previewUpdate, applyDraft, discardDraft,
+    return { facts, pendingSummaries, unconsolidatedSummaries, pendingDeepStages, enqueueBatch, runBatch, maybeRun, maybeRunDeep, noteActivity, resume, onSummaryCommitted, runManual, runDeepManual, handleTaskResult, previewUpdate, applyDraft, discardDraft,
         undoLast, updateSettings, saveCard, addCard, mergeInto, deleteCard, cardHistory, legacySummary, importLegacy, sourceSignature, blockedBatch, chatShorterThanProgress,
         openConflicts, resolveConflict, injectionBudget, noteInjection, lastInjection, lastRequest };
 }
