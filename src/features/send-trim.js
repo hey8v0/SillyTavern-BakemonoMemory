@@ -9,7 +9,7 @@ import { defaultKeepRecent, planSkippedFloors } from '../memory/send-trim.js';
 const blockExamples = 2;
 const trimTypes = new Set(['normal', 'regenerate', 'swipe', 'continue', 'impersonate', '']);
 
-export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summarySourceFloors, blockTypes, parseList, stripConfiguredTags, extractConfiguredTagBlocks }) {
+export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summarySourceFloors, blockTypes, parseList, stripConfiguredTags, extractConfiguredTagBlocks, isPluginEnabled = () => true }) {
     const settingsOf = state => {
         const own = state.sendTrim || {};
         return { skip: own.skipCovered === true, strip: own.stripBlocks === true, keepRecent: Math.max(2, Math.min(200, Math.round(Number(own.keepRecent)) || defaultKeepRecent)) };
@@ -30,6 +30,7 @@ export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summ
         return floors;
     }
     function skippedIds(state = ensureState(), chat = getChat() || []) {
+        if (!isPluginEnabled()) return new Set();
         const settings = settingsOf(state);
         return settings.skip && summariesSent(state) ? planSkippedFloors(chat, coveredFloors(state, chat), settings) : new Set();
     }
@@ -55,6 +56,7 @@ export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summ
 
     function trim(coreChat, type = 'normal') {
         const result = { skipped: 0, skippedChars: 0, strippedChars: 0 };
+        if (!isPluginEnabled()) return result;
         if (!Array.isArray(coreChat) || !trimTypes.has(type ?? '')) return result;
         const state = ensureState(), chat = getChat() || [];
         const settings = settingsOf(state);
@@ -108,6 +110,7 @@ export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summ
     // The line on the home page. `sources`: the injected sources, for what the summaries take in exchange (left out
     // where there are none, as on the archive page).
     function summary(sources = {}, state = ensureState()) {
+        if (!isPluginEnabled()) return { text: '剧情剪辑台总开关已关闭，发送精简暂不生效。', canEnable: false };
         const numbers = estimate(state);
         const count = value => Number(value || 0).toLocaleString('en-US');
         const memory = sources ? `；总结和剧情事实约 ${count(String(sources.summary || '').length + String(sources.facts || '').length)} 字` : '';

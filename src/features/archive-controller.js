@@ -22,6 +22,7 @@ export function createArchiveController({
     // What this round sends of the chat (send-trim): the line under its switches.
     getSendTrimSummary = () => ({ text: '' }),
     getSkippedFloorIds = () => new Set(),
+    isPluginEnabled = () => true,
 } = {}) {
     let autoHideRecentTimer = null;
 
@@ -462,6 +463,11 @@ export function createArchiveController({
     }
     
     function scheduleAutoHideRecent(reason = 'auto') {
+        if (!isPluginEnabled()) {
+            clearTimeout(autoHideRecentTimer);
+            autoHideRecentTimer = null;
+            return;
+        }
         const state = ensureState();
         if (!state.autoHideRecent?.enabled) {
             return;

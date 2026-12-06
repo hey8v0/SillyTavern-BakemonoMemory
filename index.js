@@ -1062,10 +1062,34 @@ const {
     usePromptPresetAsGlobalDefault,
 } = configurationController;
 
+// Master enable/disable switch persisted in global extension settings (default: enabled).
+function isPluginEnabled() {
+    return extension_settings?.[STORAGE_KEY]?.enabled !== false;
+}
+
+function setPluginEnabled(enabled) {
+    ensureGlobalSettings();
+    const next = !!enabled;
+    extension_settings[STORAGE_KEY].enabled = next;
+    saveSettingsDebounced();
+    if (!next) {
+        vectorAutoRecall.cancel();
+        factsController.clearIdle?.();
+        scheduleAutoHideRecent('plugin disabled');
+    } else if (chatGate.isReady()) {
+        factsController.resume();
+        scheduleAutoHideRecent('plugin enabled');
+    }
+    syncInjection();
+    renderExtensionEntrySettings();
+    scheduleRenderAll();
+    toastr.info(next ? '已启用剧情剪辑台。' : '已关闭剧情剪辑台总开关，原有数据与设置均已保留。', '剧情剪辑台');
+}
+
 // What a request sends of the chat: floors a summary covers leave the copy the host hands the generation interceptor,
 // and the covered floors that stay lose their summary blocks; the chat itself is not touched.
 const sendTrim = createSendTrim({ ensureState, getChat: () => chat, resolveSummaryGraph, summarySourceFloors, blockTypes,
-    parseList, stripConfiguredTags, extractConfiguredTagBlocks });
+    parseList, stripConfiguredTags, extractConfiguredTagBlocks, isPluginEnabled });
 
 const requestCounts = createRequestCounts();
 function beginRequestRound(type) {
@@ -1074,6 +1098,7 @@ function beginRequestRound(type) {
 
 const vectorMemoryService = createVectorMemoryService({
     recordRequest: requestCounts.record,
+    isPluginEnabled,
     getSkippedFloorIds: () => sendTrim.skippedIds(),
     // 剧情事实: the cards the recent conversation names lend every name they go by to the recall keywords.
     getFactsHints: (state, text, options) => factsRecallHints(factsController.facts(state), text, options),
@@ -1248,6 +1273,7 @@ const archiveController = createArchiveController({
     query: $,
     getSendTrimSummary: (sources, state) => sendTrim.summary(sources, state),
     getSkippedFloorIds: state => sendTrim.skippedIds(state),
+    isPluginEnabled,
     getChat: () => chat,
     getContext,
     scanBakemonoBlocks,
@@ -1300,6 +1326,7 @@ const injectionService = createInjectionService({
     isRecallReady: (...args) => vectorMemoryService.isRecallReady(...args),
     getSkippedFloorIds: state => sendTrim.skippedIds(state),
     getUserName: () => String(getContext()?.name1 || '').trim(),
+    isPluginEnabled,
     renderFactsSection: (state, recentParts) => {
         const enriched = recentParts && typeof recentParts === 'object'
             ? {
@@ -1488,6 +1515,7 @@ const workflowOverviewModel = createWorkflowOverviewModel({
     getUnsummarizedStoryBlocks,
     getIsBusy: () => isBusy,
     isTaskQueueRunning: () => summaryTaskQueue.isRunning(),
+    isPluginEnabled,
     logWarning: (...args) => console.warn(...args),
 });
 const {
@@ -1509,6 +1537,7 @@ const workbenchHeaderUi = createWorkbenchHeaderUi({
     renderInjectionContent: renderInjectionDisplay,
     defaultAutomation,
     getAppearanceSettings,
+    isPluginEnabled,
 });
 const {
     getInjectionStatus: getWorkbenchInjectionHeaderStatus,
@@ -1568,6 +1597,7 @@ const { render: renderTurnSummaryPanel } = turnSummaryUi;
 
 const hubAutomationUi = createHubAutomationUi({
     getFactsPending: state => ({ pending: factsController.pendingSummaries(state).length, every: factsController.facts(state).settings.everySummaries }),
+    isPluginEnabled,
     getAutoStageTargets,
     getIsBusy: () => isBusy,
     documentRef: document,
@@ -1916,6 +1946,7 @@ const memoryOrchestrator = createMemoryOrchestrator({
     resumeFacts: () => factsController.resume(),
     consolidateFacts: () => factsController.maybeRun({ trigger: 'auto' }),
     isChatReady,
+    isPluginEnabled,
     ensureState,
     isBusy: () => isBusy,
     scanBakemonoBlocks,
@@ -2038,6 +2069,7 @@ const factsController = createFactsController({
     getState: ensureState,
     getContextTokens: hostContextTokens,
     getUserName: () => String(getContext()?.name1 || '').trim(),
+    isPluginEnabled,
     getChat: () => chat,
     isChatReady,
     summaryStatus: (state, item) => getSummaryStatus(state, item),
@@ -2276,6 +2308,7 @@ const workbenchShellEvents = createWorkbenchShellEvents({
     extensionSettings: extension_settings,
     storageKey: STORAGE_KEY,
     saveSettingsDebounced,
+    setPluginEnabled,
     renderExtensionEntrySettings,
     syncTopNavButton,
     syncMobileCollapsibles,
@@ -2380,6 +2413,7 @@ function scheduleForegroundRuntimeResume(reason = '恢复前台') {
     foregroundResumeTimer = setTimeout(async () => {
         foregroundResumeTimer = null;
         if (document.visibilityState === 'hidden') return;
+        if (!isPluginEnabled()) return;
         // Still reading the chat (the tavern was reopened, or a character picked): CHAT_CHANGED runs all this once it
         // is loaded.
         if (!chatGate.isReady()) return;
@@ -2409,6 +2443,7 @@ function scheduleForegroundRuntimeResume(reason = '恢复前台') {
 const vectorAutoRecall = createVectorAutoRecall({
     getState: ensureState, retrieve: retrieveVectorMemoryHits, clear: clearVectorRecall,
     cancelRecall: cancelVectorRecall, syncInjection, saveState, refresh: scheduleRenderAll,
+    isPluginEnabled,
 });
 
 async function init() {
@@ -2426,7 +2461,7 @@ async function init() {
     }
     await initWorkbench();
     globalThis.bakemonoMemoryRecallInterceptor = async (coreChat, contextSize, abort, type) => {
-        beginRequestRound(type);
+        if (isPluginEnabled()) beginRequestRound(type);
         try { sendTrim.trim(coreChat, type); }
         catch (error) { console.warn('[BakemonoMemory] send trim failed; the chat goes as it is', error); }
         return vectorAutoRecall.intercept(coreChat, contextSize, abort, type);
@@ -2434,7 +2469,7 @@ async function init() {
     vectorAutoRecall.bind(eventSource, event_types);
     syncInjection();
     // A chat still loading gets all of this from CHAT_CHANGED.
-    if (chatGate.isReady()) {
+    if (chatGate.isReady() && isPluginEnabled()) {
         if (ensureState().vectorMemory.enabled) {
             const state = ensureState();
             if (state.vectorMemory.lastIndexedSignature !== getVectorSourceSignature(state)) {
@@ -2498,6 +2533,7 @@ async function init() {
     });
     if (event_types.MESSAGE_SENT) {
         eventSource.on(event_types.MESSAGE_SENT, async () => {
+            if (!isPluginEnabled()) return;
             const state = ensureState();
             if (!shouldRunTurnProcessing(state.turnSummary, 'user')) return;
             await runMemoryOrchestrator('开始新一轮', {
@@ -2520,6 +2556,7 @@ async function init() {
     }
     for (const event of [event_types.MESSAGE_UPDATED, event_types.MESSAGE_DELETED, event_types.MESSAGE_SWIPED]) {
         eventSource.on(event, (...args) => {
+            if (!isPluginEnabled()) return;
             const eventMessageIds = collectMessageIdsFromEventArgs(args);
             const fallbackTurn = findLatestAssistantTurn();
             const messageIds = eventMessageIds.length ? eventMessageIds : getFiniteMessageIds([fallbackTurn?.assistantMessage?.messageId]);

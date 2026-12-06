@@ -31,6 +31,7 @@ export function createInjectionService({
     // Floors left out by send-trim so dynamic facts depth counts the exact messages sent in coreChat.
     getSkippedFloorIds = () => new Set(),
     getUserName = () => '',
+    isPluginEnabled = () => true,
 } = {}) {
     function updateInjectionFromSummaries() {
         const state = ensureState();
@@ -40,6 +41,16 @@ export function createInjectionService({
     }
     
     function getInjectionMemoryParts(state = ensureState()) {
+        if (!isPluginEnabled()) {
+            return {
+                memory: '',
+                diagnostic: '剧情剪辑台总开关已关闭。',
+                sources: { summary: '', memory: '', time: '', vector: '', facts: '' },
+                factsDepth: Number(state.facts?.settings?.injectDepth ?? 2),
+                inlineValues: { summaryValue: '', tableValue: '' },
+                stats: { epic: 0, stage: 0, story: 0, vector: 0, facts: 0 },
+            };
+        }
         if (getChat && state.chronicle) refreshMemoryLinks(state, getChat());
         const graph=resolveSummaryGraph(state);
         const coveredStories = activeStoryCoverage(state);
@@ -149,11 +160,12 @@ export function createInjectionService({
     
     function syncInjection() {
         const state = ensureState();
+        const enabled = isPluginEnabled();
         const parts = getInjectionMemoryParts(state);
         state.generatedMemory = parts.memory;
-        const content = renderInjectionContent(state, parts);
+        const content = enabled ? renderInjectionContent(state, parts) : '';
         state.injection.content = content;
-        const value = state.injection.enabled ? content : '';
+        const value = enabled && state.injection.enabled ? content : '';
         const role = Number(state.injection.role ?? extensionPromptRoles.SYSTEM);
         setExtensionPrompt(
             injectionKey,
@@ -167,7 +179,7 @@ export function createInjectionService({
         // so its snapshot precedes newer summaries and chat turns without duplicating or overriding them.
         setExtensionPrompt(
             `${injectionKey}_facts`,
-            state.injection.enabled ? parts.sources.facts : '',
+            enabled && state.injection.enabled ? parts.sources.facts : '',
             extensionPromptTypes.IN_CHAT,
             Number(parts.factsDepth ?? state.facts?.settings?.injectDepth ?? 2),
             false,

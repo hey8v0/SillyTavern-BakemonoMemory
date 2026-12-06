@@ -36,6 +36,9 @@ export function createGlobalSettingsService({
             extensionSettings[storageKey] = {};
         }
         const settings = extensionSettings[storageKey];
+        if (settings.enabled === undefined) {
+            settings.enabled = true;
+        }
         if (!settings.ui || typeof settings.ui !== 'object') {
             settings.ui = {};
         }

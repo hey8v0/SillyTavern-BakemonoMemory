@@ -5,6 +5,7 @@ export function createWorkbenchShellEvents({
     extensionSettings,
     storageKey,
     saveSettingsDebounced,
+    setPluginEnabled = () => {},
     renderExtensionEntrySettings,
     syncTopNavButton,
     syncMobileCollapsibles,
@@ -33,6 +34,9 @@ export function createWorkbenchShellEvents({
         operationFeedback.bindCapture(rootElement);
 
         query('#bakemono-memory-extension-open').off('click').on('click', () => openWorkbench());
+        query('#bakemono-memory-plugin-enabled, #bakemono-memory-plugin-enabled-entry').off('change').on('change', function () {
+            setPluginEnabled(!!this.checked);
+        });
         query('#bakemono-memory-show-top-nav').off('change').on('change', function () {
             const settings = extensionSettings[storageKey];
             settings.ui = settings.ui || {};

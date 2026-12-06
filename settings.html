@@ -217,7 +217,18 @@
         </div>
       </section>
       <section class="bakemono-workbench-panel bk-sum bk-hub" data-bakemono-panel="settings-hub">
-        <label class="bk-hub-find"><input id="bakemono-memory-settings-find" type="search" autocomplete="off" placeholder="找设置：标签、模型、隐藏……" aria-label="找设置"><span id="bakemono-memory-settings-find-count"></span></label>
+        <label class="bk-hub-find"><input id="bakemono-memory-settings-find" type="search" autocomplete="off" placeholder="找设置：总开关、标签、模型、隐藏……" aria-label="找设置"><span id="bakemono-memory-settings-find-count"></span></label>
+        <section class="bk-hub-group" data-hub-group>
+          <span class="bk-auto-label">插件状态</span>
+          <label class="bk-tbl-switch" for="bakemono-memory-plugin-enabled" data-hub-keys="总开关 启用 关闭 停用 暂停 开关 插件 剧情剪辑台">
+            <span class="bk-tbl-switch-copy">
+              <strong>启用剧情剪辑台</strong>
+              <small id="bakemono-memory-plugin-enabled-note">关闭后暂停记忆注入、发送精简、向量召回与后台自动整理；已保存的数据和配置全部保留。</small>
+            </span>
+            <input type="checkbox" id="bakemono-memory-plugin-enabled" role="switch" title="此开关立即生效">
+            <span class="bk-tbl-toggle" aria-hidden="true"></span>
+          </label>
+        </section>
         <section class="bk-hub-group" data-hub-group>
           <span class="bk-auto-label">记忆从哪来</span>
           <button type="button" class="bk-hub-row is-event" data-bakemono-nav="settings" data-hub-keys="摘要方式 回复自带 随正文 单独写 手动 来源"><span class="bk-hub-glyph">摘</span><span class="bk-hub-copy"><strong>摘要方式</strong></span><span class="bk-hub-val" id="bakemono-memory-settings-hub-workflow">自定义</span><span class="bk-hub-chev" aria-hidden="true">›</span></button>
@@ -1163,7 +1174,7 @@
             <button id="bakemono-memory-help-search-clear" type="button" class="bk-sum-link" hidden>清空</button>
           </label>
           <div id="bakemono-memory-help-list" class="bk-help-groups" aria-live="polite"></div>
-          <p class="bk-help-foot">v1.46.0 · 反馈问题时带上这个版本号</p>
+          <p class="bk-help-foot">v1.46.1 · 反馈问题时带上这个版本号</p>
         </div>
 
         <div data-bakemono-help-view="article" hidden>

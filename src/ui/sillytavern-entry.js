@@ -7,6 +7,7 @@ export function createSillyTavernEntry({
 }) {
     function renderSettings() {
         const settings = extensionSettings[storageKey] || {};
+        query('#bakemono-memory-plugin-enabled-entry').prop('checked', settings.enabled !== false);
         query('#bakemono-memory-show-top-nav').prop('checked', !!settings.ui?.showTopNavButton);
     }
 
@@ -32,6 +33,10 @@ export function createSillyTavernEntry({
                             <i class="fa-solid fa-clapperboard"></i>
                             <span>打开剧情剪辑台</span>
                         </button>
+                        <label class="checkbox_label" for="bakemono-memory-plugin-enabled-entry">
+                            <input id="bakemono-memory-plugin-enabled-entry" type="checkbox" class="checkbox">
+                            <span>启用剧情剪辑台（总开关）</span>
+                        </label>
                         <label class="checkbox_label" for="bakemono-memory-show-top-nav">
                             <input id="bakemono-memory-show-top-nav" type="checkbox" class="checkbox">
                             <span>在顶部导航栏显示入口按钮</span>

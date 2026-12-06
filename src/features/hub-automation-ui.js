@@ -20,6 +20,7 @@ export function createHubAutomationUi({
     defaultAutomation,
     defaultScanRules,
     getFactsPending = () => ({ pending: 0, every: 6 }),
+    isPluginEnabled = () => true,
     describeSummary,
     escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]),
 }) {
@@ -124,6 +125,11 @@ export function createHubAutomationUi({
         query('#bakemono-memory-data-hub-vector-count').text(vectorRecords.length.toLocaleString());
         query('#bakemono-memory-data-hub-draft-count').text(draftCount.toLocaleString());
 
+        const pluginEnabled = isPluginEnabled();
+        query('#bakemono-memory-plugin-enabled').prop('checked', pluginEnabled);
+        query('#bakemono-memory-plugin-enabled-note').text(pluginEnabled
+            ? '当前已启用；关闭后会暂停记忆注入、发送精简、向量召回与后台自动整理，已保存的数据和配置全部保留。'
+            : '当前已关闭：不注入记忆、不精简发送、也不运行后台自动整理；打开后按原有配置立即恢复。');
         const injectionStatus = getInjectionHeaderStatus(state);
         const scanMode = state.scanRules?.mode || defaultScanRules.mode;
         const apiProvider = state.automation?.apiProvider || defaultAutomation.apiProvider;

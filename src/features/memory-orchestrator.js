@@ -23,6 +23,7 @@ export function createMemoryOrchestrator({
     scheduleRenderAll,
     shouldRunTurnProcessing,
     isChatReady = () => true,
+    isPluginEnabled = () => true,
     // 剧情事实: a message resets its idle timer (`noteFactsActivity`); a run that is not a message (a return to the
     // foreground, a reload) only checks whether the idle time has passed (`resumeFacts`). After the per-turn work
     // either may consolidate a batch of summaries.
@@ -140,7 +141,7 @@ export function createMemoryOrchestrator({
 
     async function runMemoryOrchestrator(reason = '更新', options = {}) {
         // A chat SillyTavern is still reading has nothing to process, and nothing may be saved into it.
-        if (!isChatReady()) return {};
+        if (!isChatReady() || !isPluginEnabled()) return {};
         if (options.scan !== false) {
             scanBakemonoBlocks({ persist: false, render: false });
         }

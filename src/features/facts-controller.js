@@ -36,6 +36,7 @@ export function createFactsController({
     // The model's context size in tokens (0 when it cannot be read), for the automatic injection budget.
     getContextTokens = () => 0,
     getUserName = () => '',
+    isPluginEnabled = () => true,
     setTimer = (fn, ms) => setTimeout(fn, ms),
     clearTimer = id => clearTimeout(id),
     now = () => new Date().toISOString(),
@@ -319,17 +320,19 @@ export function createFactsController({
     // The idle timer fires only for the chat it was set in; `delay` shortens the wait after a resume.
     function armIdle(state, delay = null) {
         clearIdle();
+        if (!isPluginEnabled()) return;
         const settings = facts(state).settings;
         if (!settings.enabled || !settings.auto || !(settings.idleMinutes > 0)) return;
         const wait = Number.isFinite(delay) ? Math.max(1000, delay) : settings.idleMinutes * 60 * 1000;
         idleTimer = setTimer(() => {
             idleTimer = null;
-            if (getState() !== state) return;
+            if (!isPluginEnabled() || getState() !== state) return;
             maybeRun({ trigger: 'idle' });
         }, wait);
     }
     // A message sent or received is activity: the time is kept, and the idle timer starts over.
     function noteActivity() {
+        if (!isPluginEnabled()) { clearIdle(); return; }
         const state = getState();
         facts(state).lastActivityAt = now();
         armIdle(state);
@@ -338,7 +341,7 @@ export function createFactsController({
     // freeze background pages), so the idle check is made against the time of the last message instead; coming back
     // is not activity. Nothing runs while the chat is still loading.
     function resume() {
-        if (!isChatReady()) return null;
+        if (!isChatReady() || !isPluginEnabled()) { clearIdle(); return null; }
         const state = getState();
         const current = facts(state), settings = current.settings;
         if (!settings.enabled || !settings.auto || !(settings.idleMinutes > 0)) { clearIdle(); return null; }
@@ -682,7 +685,7 @@ export function createFactsController({
         return current.settings;
     }
 
-    return { facts, pendingSummaries, unconsolidatedSummaries, pendingDeepStages, enqueueBatch, runBatch, maybeRun, maybeRunDeep, noteActivity, resume, onSummaryCommitted, runManual, runDeepManual, handleTaskResult, previewUpdate, applyDraft, discardDraft,
+    return { facts, pendingSummaries, unconsolidatedSummaries, pendingDeepStages, enqueueBatch, runBatch, maybeRun, maybeRunDeep, noteActivity, resume, clearIdle, onSummaryCommitted, runManual, runDeepManual, handleTaskResult, previewUpdate, applyDraft, discardDraft,
         undoLast, updateSettings, saveCard, addCard, mergeInto, deleteCard, cardHistory, legacySummary, importLegacy, sourceSignature, blockedBatch, chatShorterThanProgress,
         openConflicts, resolveConflict, injectionBudget, noteInjection, lastInjection, lastRequest };
 }

@@ -63,6 +63,7 @@ export function createVectorMemoryService({
     getFactsKeywords = () => [],
     // Or both hints at once: { keywords, floors, causalFloors, causalLinks, named }.
     getFactsHints = null,
+    isPluginEnabled = () => true,
     getSceneEntities = null,
     getStageMemoryBlocks = null,
     // The floors this round leaves out of what it sends (send-trim): the model does not see them, so recall may bring them.
@@ -649,13 +650,18 @@ export function createVectorMemoryService({
     }
     
     function scheduleVectorAutoIndex(reason = 'auto') {
+        if (!isPluginEnabled()) {
+            clearTimer(vectorIndexTimer);
+            vectorIndexTimer = null;
+            return;
+        }
         const state = ensureState();
         if (!state.vectorMemory.enabled || state.vectorMemory.autoIndex === false || pausedIndexStates.has(state) || state.vectorMemory.lastIndexError) {
             return;
         }
         clearTimer(vectorIndexTimer);
         vectorIndexTimer = setTimer(async () => {
-            if (ensureState() !== state || pausedIndexStates.has(state) || state.vectorMemory.lastIndexError || indexRun?.state === state
+            if (!isPluginEnabled() || ensureState() !== state || pausedIndexStates.has(state) || state.vectorMemory.lastIndexError || indexRun?.state === state
                 || !state.vectorMemory.enabled || state.vectorMemory.autoIndex === false) return;
             const configuration = indexConfigurationKey(state);
             try {

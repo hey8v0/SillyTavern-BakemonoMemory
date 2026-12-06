@@ -10,6 +10,7 @@ export function createWorkbenchHeaderUi({
     renderInjectionContent,
     defaultAutomation,
     getAppearanceSettings,
+    isPluginEnabled = () => true,
 }) {
     function getPanelTitle(tabName) {
         const titles = {
@@ -109,6 +110,7 @@ export function createWorkbenchHeaderUi({
     }
 
     function getInjectionStatus(state = getState()) {
+        if (!isPluginEnabled()) return { short: '已关闭', full: '剧情剪辑台总开关已关闭，不注入记忆也不运行自动整理' };
         if (!state.injection?.enabled) return { short: '注入已关', full: '已关闭' };
         const characterCount = renderInjectionContent(state).length;
         if (!characterCount) return { short: '无可注入', full: '已开启 · 暂无可注入内容' };

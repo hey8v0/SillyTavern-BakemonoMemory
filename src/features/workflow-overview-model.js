@@ -12,6 +12,7 @@ export function createWorkflowOverviewModel({
     getUnsummarizedStoryBlocks,
     getIsBusy,
     isTaskQueueRunning,
+    isPluginEnabled = () => true,
     logWarning,
 }) {
     function getMemoryStrategyLabel(strategy = getState().memoryStrategy) {
@@ -163,6 +164,19 @@ export function createWorkflowOverviewModel({
     }
 
     function getOverviewRecommendation(state = getState(), index = getCurrentFloorMemoryIndex(state)) {
+        if (!isPluginEnabled()) {
+            return {
+                stateLabel: '总开关已关闭',
+                statusLabel: '已暂停',
+                title: '剧情剪辑台已关闭',
+                copy: '当前不注入记忆、不精简发送、也不运行后台自动整理；原有数据和设置均已保留。',
+                kind: 'nav',
+                target: 'settings-hub',
+                buttonLabel: '去设置中心开启',
+                icon: 'fa-power-off',
+                progress: 0,
+            };
+        }
         try {
             return getMemoryOrchestrationPlan(state, index).recommendation;
         } catch (error) {
@@ -172,6 +186,9 @@ export function createWorkflowOverviewModel({
     }
 
     function getOverviewHealth(floorStats, state = getState()) {
+        if (!isPluginEnabled()) {
+            return { badge: '已关闭', title: '剧情剪辑台已暂停', copy: '总开关已关闭，当前不注入记忆、不精简发送、也不运行后台自动整理；原有数据和设置均已保留。', tone: 'paused' };
+        }
         if (!state.injection?.enabled) {
             return { badge: '注入关闭', title: '长期记忆暂未注入', copy: '已保存内容仍保留在档案中，不会发送给模型。', tone: 'paused' };
         }
